@@ -45,6 +45,12 @@ async function respaldar(db, colecciones) {
   const carpeta = path.join(RAIZ, 'respaldos', marcaDeTiempo());
   fs.mkdirSync(carpeta, { recursive: true });
   for (const nombre of colecciones) {
+    // `indexes()` falla si la colección no existe: sin esto el respaldo se
+    // cortaba a la mitad en una base que todavía no la tiene.
+    if ((await db.listCollections({ name: nombre }).toArray()).length === 0) {
+      console.log(`  ${nombre}: no existe en esta base, se omite`);
+      continue;
+    }
     const docs = await db.collection(nombre).find({}).toArray();
     const indices = await db.collection(nombre).indexes();
     const archivo = path.join(carpeta, `${nombre}.json`);
