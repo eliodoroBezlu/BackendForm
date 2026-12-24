@@ -9,6 +9,9 @@ import {
 import { EquipmentTrackingService } from '../equipment-tracking/equipment-tracking.service';
 import { TemplateConfigService } from '../equipment-tracking/template-config.service';
 import { TemplateHerraEquiposService } from '../template-herra-equipos/template-herra-equipos.service';
+import { Equipo } from '../equipos/schemas/equipo.schema';
+import { ControlInteligenteService } from './control-inteligente.service';
+import { ParadasPlantaService } from '../paradas-planta/paradas-planta.service';
 
 /**
  * Una inspección no se borra: se da de baja.
@@ -167,12 +170,28 @@ describe('Baja lógica · servicio', () => {
       providers: [
         InspectionsHerraEquiposService,
         {
+          provide: ControlInteligenteService,
+          useValue: { evaluar: jest.fn((i: unknown) => Promise.resolve(i)) },
+        },
+        {
+          provide: ParadasPlantaService,
+          useValue: { esMesDeParada: jest.fn().mockResolvedValue(false) },
+        },
+        {
+          // El equipo elegido completa código y RFID; aquí no se elige ninguno.
+          provide: getModelToken(Equipo.name),
+          useValue: { findById: jest.fn() },
+        },
+        {
           provide: getModelToken(InspectionHerraEquipos.name),
           useValue: modelo,
         },
         {
           provide: EquipmentTrackingService,
-          useValue: { registerInspectionWithAutoTracking: jest.fn() },
+          useValue: {
+            registerInspectionWithAutoTracking: jest.fn(),
+            registrarControlDeUsos: jest.fn(),
+          },
         },
         { provide: TemplateConfigService, useValue: {} },
         {

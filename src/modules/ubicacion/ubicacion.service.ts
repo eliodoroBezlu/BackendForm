@@ -102,6 +102,21 @@ export class UbicacionService {
    * {@link PROFUNDIDAD_MAXIMA} tramos o atraviesa una ubicación dada de baja.
    */
   async findOrCreateByRuta(texto: string): Promise<UbicacionDocument> {
+    return (await this.recorrerRuta(texto, true)) as UbicacionDocument;
+  }
+
+  /**
+   * Como {@link findOrCreateByRuta} pero sin crear nada: la ubicación si ya
+   * existe, o `null`. La usa la simulación del importador.
+   */
+  async buscarPorRuta(texto: string): Promise<UbicacionDocument | null> {
+    return this.recorrerRuta(texto, false);
+  }
+
+  private async recorrerRuta(
+    texto: string,
+    crear: boolean,
+  ): Promise<UbicacionDocument | null> {
     const tramos = partirRuta(texto);
     if (tramos.length === 0) {
       throw new BadRequestException(`La ubicación '${texto}' está vacía`);
@@ -124,6 +139,7 @@ export class UbicacionService {
           `La ubicación '${existente.ruta}' está dada de baja: hay que restaurarla o corregir la ruta en el Excel`,
         );
       }
+      if (!existente && !crear) return null;
       actual =
         existente ??
         (await this.ubicacionModel.create({

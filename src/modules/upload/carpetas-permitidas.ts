@@ -12,6 +12,8 @@ export const CARPETAS_SUBIDA: Record<string, string> = {
   linternas: './uploads/evidencias-linternas',
   /** Fotos del inventario: identifican el equipo, no documentan un incidente. */
   equipos: './uploads/fotos-equipos',
+  /** Material de las charlas: el PDF que abre su QR. */
+  charlas: './uploads/charlas',
 };
 
 export const CARPETA_POR_DEFECTO = 'tareas';

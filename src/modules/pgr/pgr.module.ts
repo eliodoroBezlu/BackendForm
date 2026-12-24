@@ -53,6 +53,6 @@ import {
     PgrConsolidacionService,
     PgrCatalogoService,
   ],
-  exports: [PgrService, PgrConsolidacionService],
+  exports: [PgrService, PgrConsolidacionService, PgrCatalogoService],
 })
 export class PgrModule {}

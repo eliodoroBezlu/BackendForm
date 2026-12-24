@@ -14,7 +14,10 @@ import { Extintor } from './schemas/extintor.schema';
 import { Model, Types } from 'mongoose';
 import { Cron } from '@nestjs/schedule';
 import { escaparRegex } from '../../common/utils/escapar-regex.util';
-import { marcarDadoDeBaja } from '../../common/baja-logica/baja-logica.plugin';
+import {
+  INCLUIR_DADOS_DE_BAJA,
+  marcarDadoDeBaja,
+} from '../../common/baja-logica/baja-logica.plugin';
 
 interface FiltrosExtintor {
   area?: string;
@@ -230,6 +233,21 @@ export class ExtintorService {
         `Error al buscar extintores: ${(error as Error).message}`,
       );
     }
+  }
+
+  /**
+   * Extintores por código, **incluidos los dados de baja**: un reporte de un
+   * mes pasado tiene que mostrar los que se revisaron ese mes aunque hoy ya
+   * no estén.
+   */
+  async findByCodigosIncluyendoBaja(codigos: string[]) {
+    if (codigos.length === 0) return [];
+    return this.extintorModel
+      .find({ CodigoExtintor: { $in: codigos } })
+      .setOptions({ [INCLUIR_DADOS_DE_BAJA]: true })
+      .select('CodigoExtintor Ubicacion area tag inspeccionado activo')
+      .lean()
+      .exec();
   }
 
   async findByCodigo(codigoExtintor: string) {

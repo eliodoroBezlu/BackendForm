@@ -7,6 +7,9 @@ import { InspectionStatus } from './types/IProps';
 import { EquipmentTrackingService } from '../equipment-tracking/equipment-tracking.service';
 import { TemplateConfigService } from '../equipment-tracking/template-config.service';
 import { TemplateHerraEquiposService } from '../template-herra-equipos/template-herra-equipos.service';
+import { Equipo } from '../equipos/schemas/equipo.schema';
+import { ControlInteligenteService } from './control-inteligente.service';
+import { ParadasPlantaService } from '../paradas-planta/paradas-planta.service';
 
 /**
  * El flujo de aprobación es donde una inspección deja de ser un borrador y
@@ -32,16 +35,33 @@ const inspeccion = (estado: InspectionStatus) => {
 
 describe('InspectionsHerraEquiposService · aprobación', () => {
   let servicio: InspectionsHerraEquiposService;
-  let seguimiento: { registerInspectionWithAutoTracking: jest.Mock };
+  let seguimiento: {
+    registerInspectionWithAutoTracking: jest.Mock;
+    registrarControlDeUsos: jest.Mock;
+  };
 
   const construir = async (doc: unknown) => {
     seguimiento = {
       registerInspectionWithAutoTracking: jest.fn().mockResolvedValue({}),
+      registrarControlDeUsos: jest.fn().mockResolvedValue(undefined),
     };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         InspectionsHerraEquiposService,
+        {
+          provide: ControlInteligenteService,
+          useValue: { evaluar: jest.fn((i: unknown) => Promise.resolve(i)) },
+        },
+        {
+          provide: ParadasPlantaService,
+          useValue: { esMesDeParada: jest.fn().mockResolvedValue(false) },
+        },
+        {
+          // El equipo elegido completa código y RFID; aquí no se elige ninguno.
+          provide: getModelToken(Equipo.name),
+          useValue: { findById: jest.fn() },
+        },
         {
           provide: getModelToken(InspectionHerraEquipos.name),
           useValue: {
@@ -115,14 +135,19 @@ describe('InspectionsHerraEquiposService · aprobación', () => {
       );
     });
 
-    it('LA CONSECUENCIA: aprobar dispara el seguimiento de frecuencia', async () => {
-      // Es lo que hace avanzar el contador de pre-usos del equipo. Si no se
-      // dispara, el equipo nunca llega a exigir su inspeccion frecuente.
+    it('LA CONSECUENCIA: aprobar anota el uso en el control de usos', async () => {
+      // Es lo que hace avanzar la cuenta de pre-usos del tecle. Si no se
+      // anota, el equipo nunca llega a exigir su inspeccion frecuente.
       await construir(inspeccion(InspectionStatus.PENDING_APPROVAL));
 
       await servicio.approveInspection('id', { approvedBy: 'sup' } as never);
 
-      expect(seguimiento.registerInspectionWithAutoTracking).toHaveBeenCalled();
+      expect(seguimiento.registrarControlDeUsos).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codigo: 'TAG-001',
+          templateCode: '3.04.P37.F24',
+        }),
+      );
     });
 
     it('un fallo del seguimiento NO tumba la aprobacion', async () => {

@@ -10,6 +10,7 @@ import {
   InspectionHerraEquipos,
   InspectionHerraEquiposSchema,
 } from '../inspection-herra-equipos/schemas/inspection-herra-equipos.schema';
+import { ConfigFormularioModule } from '../config-formulario/config-formulario.module';
 
 @Module({
   imports: [
@@ -23,6 +24,9 @@ import {
         schema: InspectionHerraEquiposSchema,
       },
     ]),
+    // El catálogo de tipos de equipo: la plantilla dice cuáles ofrece y de qué
+    // característica sale cada campo, y se revisa que existan.
+    ConfigFormularioModule,
   ],
   controllers: [TemplateHerraEquiposController],
   providers: [TemplateHerraEquiposService],

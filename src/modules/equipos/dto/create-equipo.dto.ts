@@ -4,13 +4,24 @@ import {
   IsNumber,
   IsOptional,
   IsEnum,
+  IsIn,
   IsMongoId,
   IsObject,
   IsArray,
   ValidateNested,
+  ArrayMaxSize,
+  MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { AmbitoEquipo } from '../schemas/equipo.schema';
+import {
+  FRECUENCIAS_DE_INSPECCION,
+  type FrecuenciaDeEquipo,
+} from '../domain/estado-equipo';
+import {
+  MAX_LARGO_RESPONSABLE,
+  MAX_RESPONSABLES,
+} from '../domain/responsables';
 
 export class FotoEquipoDto {
   @IsString()
@@ -28,6 +39,17 @@ export class FotoEquipoDto {
   @IsNumber()
   @IsOptional()
   tamano?: number;
+}
+
+export class ResponsableDto {
+  @IsMongoId()
+  @IsOptional()
+  trabajador_id?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(MAX_LARGO_RESPONSABLE)
+  nombre: string;
 }
 
 export class CreateEquipoDto {
@@ -80,6 +102,11 @@ export class CreateEquipoDto {
   @IsOptional()
   estado?: string;
 
+  /** Cada cuánto se inspecciona; ver `domain/estado-equipo.ts`. */
+  @IsIn(FRECUENCIAS_DE_INSPECCION)
+  @IsOptional()
+  frecuencia_inspeccion?: FrecuenciaDeEquipo;
+
   @IsString()
   @IsOptional()
   observaciones?: string;
@@ -120,9 +147,16 @@ export class CreateEquipoDto {
   @IsOptional()
   subarea?: string;
 
-  @IsString()
+  /**
+   * Una o varias personas; `[]` quita a todos. Con `trabajador_id` es una
+   * persona del padrón; sin él, texto libre («GEO AGUAS»).
+   */
   @IsOptional()
-  responsable?: string;
+  @IsArray()
+  @ArrayMaxSize(MAX_RESPONSABLES)
+  @ValidateNested({ each: true })
+  @Type(() => ResponsableDto)
+  responsables?: ResponsableDto[];
 
   @IsMongoId()
   @IsNotEmpty()

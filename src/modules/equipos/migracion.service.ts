@@ -12,14 +12,70 @@ import {
   ResolucionOrganizacionalService,
 } from './importacion/resolucion-organizacional.service';
 import { normalizarNombre } from '../../common/utils/nombres-organizacion.util';
+import {
+  separarResponsables,
+  unirResponsables,
+  type Responsable,
+} from './domain/responsables';
+import { revisarEspecificaciones } from './domain/especificaciones';
+import { ConfigFormularioService } from '../config-formulario/config-formulario.service';
+import {
+  type Caracteristica,
+  caracteristicaDeCabecera,
+} from '../config-formulario/domain/caracteristicas';
+import { RespaldoInventarioService } from './importacion/respaldo-inventario.service';
+
+/** Lo que pasaría (o pasó) con una fila: para la vista previa. */
+export interface CambioDeFila {
+  hoja: string;
+  fila: number;
+  codigo: string;
+  accion: 'crear' | 'actualizar';
+  /** Campos que cambian («marca», «responsables», «especificaciones.Voltaje»…). */
+  campos: string[];
+}
 
 export interface MigracionResultado {
   exito: boolean;
+  /** `true` si fue una simulación: no se escribió nada. */
+  simulado: boolean;
   creados: number;
   actualizados: number;
+  /** Equipos que ya estaban y el Excel no cambia. */
+  sinCambios: number;
   omitidos: number;
+  /** Tipos que no estaban en el catálogo (se crearon, o se crearían). */
+  tiposNuevos: string[];
+  /** «Tipo: columna» que el tipo no pedía (se agregaron, o se agregarían). */
+  caracteristicasNuevas: string[];
+  /** Nombres de «Responsable» que no son de nadie del padrón: quedan como texto. */
+  responsablesSinPadron: string[];
+  /** Fila por fila, solo las que crean o cambian algo. */
+  cambios: CambioDeFila[];
+  /** Carpeta del respaldo hecho antes de aplicar. */
+  respaldo?: string;
   detalles: string[];
 }
+
+export interface OpcionesMigracion {
+  /** Solo calcula qué haría: no crea ni cambia nada. */
+  simular?: boolean;
+  /** Quién importa: queda en `creadoPor`/`actualizadoPor`. */
+  usuario?: string;
+}
+
+/** Lo que dura una corrida del importador. */
+interface Corrida {
+  simular: boolean;
+  firma: string;
+  /** Tipo de la hoja/Item → su clave y características (resuelto una vez). */
+  tipos: Map<string, { clave: string; caracteristicas: Caracteristica[] }>;
+  sinPadron: Set<string>;
+  avisosPorHoja: Map<string, string[]>;
+}
+
+/** Máximo de avisos de valores por hoja en el informe. */
+const MAX_AVISOS_POR_HOJA = 15;
 
 function mensajeDeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -114,16 +170,20 @@ export class MigracionService {
     private readonly ubicacionService: UbicacionService,
     private readonly clasificacionService: ClasificacionService,
     private readonly resolucion: ResolucionOrganizacionalService,
+    private readonly tiposEquipo: ConfigFormularioService,
+    private readonly respaldo: RespaldoInventarioService,
   ) {}
 
-  async ejecutarMigracionDesdePath(): Promise<MigracionResultado> {
+  async ejecutarMigracionDesdePath(
+    opciones: OpcionesMigracion = {},
+  ): Promise<MigracionResultado> {
     this.logger.log(
       `Iniciando migración desde archivo local: ${this.localExcelPath}`,
     );
     const workbook = new ExcelJS.Workbook();
     try {
       await workbook.xlsx.readFile(this.localExcelPath);
-      return await this.procesarLibroExcel(workbook);
+      return await this.procesarLibroExcel(workbook, opciones);
     } catch (error) {
       const detalle = mensajeDeError(error);
       this.logger.error(`Error al leer archivo de Excel: ${detalle}`);
@@ -133,12 +193,15 @@ export class MigracionService {
 
   async ejecutarMigracionDesdeBuffer(
     buffer: Buffer,
+    opciones: OpcionesMigracion = {},
   ): Promise<MigracionResultado> {
-    this.logger.log('Iniciando migración desde buffer subido por HTTP');
+    this.logger.log(
+      `Iniciando ${opciones.simular ? 'simulación' : 'migración'} desde buffer subido por HTTP`,
+    );
     const workbook = new ExcelJS.Workbook();
     try {
       await workbook.xlsx.load(buffer);
-      return await this.procesarLibroExcel(workbook);
+      return await this.procesarLibroExcel(workbook, opciones);
     } catch (error) {
       const detalle = mensajeDeError(error);
       this.logger.error(`Error al cargar buffer de Excel: ${detalle}`);
@@ -148,33 +211,115 @@ export class MigracionService {
 
   private async procesarLibroExcel(
     workbook: ExcelJS.Workbook,
+    opciones: OpcionesMigracion,
   ): Promise<MigracionResultado> {
     await this.resolucion.precargar();
 
+    const simular = !!opciones.simular;
     const total: MigracionResultado = {
       exito: true,
+      simulado: simular,
       creados: 0,
       actualizados: 0,
+      sinCambios: 0,
       omitidos: 0,
+      tiposNuevos: [],
+      caracteristicasNuevas: [],
+      responsablesSinPadron: [],
+      cambios: [],
       detalles: [],
     };
+    const corrida: Corrida = {
+      simular,
+      firma: `importación Excel${opciones.usuario ? ` (${opciones.usuario})` : ''}`,
+      tipos: new Map(),
+      sinPadron: new Set(),
+      avisosPorHoja: new Map(),
+    };
+
+    // Antes de escribir, una copia de lo que se puede tocar: el inventario,
+    // los tipos, las ubicaciones y las clasificaciones.
+    if (!simular) total.respaldo = await this.respaldo.respaldar();
 
     for (const sheet of workbook.worksheets) {
       if (this.hojasIgnorar.includes(sheet.name) || sheet.rowCount === 0) {
         continue;
       }
-      await this.procesarHoja(sheet, total);
+      await this.procesarHoja(sheet, total, corrida);
     }
 
+    for (const [hoja, avisos] of corrida.avisosPorHoja) {
+      const extra = avisos.length - MAX_AVISOS_POR_HOJA;
+      total.detalles.push(
+        ...avisos.slice(0, MAX_AVISOS_POR_HOJA),
+        ...(extra > 0
+          ? [`'${hoja}': ${extra} valores más con el mismo tipo de aviso.`]
+          : []),
+      );
+    }
+    total.responsablesSinPadron = [...corrida.sinPadron].sort((a, b) =>
+      a.localeCompare(b, 'es'),
+    );
+
     this.logger.log(
-      `Migración terminada: ${total.creados} creados, ${total.actualizados} actualizados, ${total.omitidos} omitidos`,
+      `${simular ? 'Simulación' : 'Migración'} terminada: ${total.creados} creados, ${total.actualizados} actualizados, ${total.sinCambios} sin cambios, ${total.omitidos} omitidos`,
     );
     return total;
+  }
+
+  /**
+   * El tipo del catálogo para un texto de hoja o de «Item», con las columnas
+   * de características que trae la hoja. Si no existe (o le faltan
+   * características) lo completa; en una simulación solo lo anota.
+   */
+  private async tipoDeFila(
+    texto: string,
+    columnas: string[],
+    corrida: Corrida,
+    total: MigracionResultado,
+  ): Promise<{ clave: string; caracteristicas: Caracteristica[] }> {
+    const cache = corrida.tipos.get(texto);
+    if (cache) return cache;
+
+    let resultado: { clave: string; caracteristicas: Caracteristica[] };
+    if (corrida.simular) {
+      const tipo = await this.tiposEquipo.buscar(texto);
+      const caracteristicas = (tipo?.campos ?? []) as Caracteristica[];
+      if (!tipo) total.tiposNuevos.push(texto);
+      const nuevas = columnas.filter(
+        (c) => !caracteristicaDeCabecera(caracteristicas, c),
+      );
+      total.caracteristicasNuevas.push(
+        ...nuevas.map((c) => `${tipo?.nombre ?? texto}: ${c}`),
+      );
+      resultado = { clave: tipo?.tipo_equipo ?? texto, caracteristicas };
+    } else {
+      const { tipo, creado, nuevas } = await this.tiposEquipo.asegurarTipo(
+        texto,
+        columnas,
+      );
+      if (creado) {
+        total.tiposNuevos.push(texto);
+        total.detalles.push(
+          `Tipo de equipo nuevo en el catálogo: '${texto}'. Revise su nombre y sus características en «Tipos de equipo».`,
+        );
+      }
+      total.caracteristicasNuevas.push(
+        ...nuevas.map((c) => `${tipo.nombre ?? tipo.tipo_equipo}: ${c}`),
+      );
+      resultado = {
+        clave: tipo.tipo_equipo,
+        caracteristicas: (tipo.campos ?? []) as Caracteristica[],
+      };
+    }
+    corrida.tipos.set(texto, resultado);
+    return resultado;
   }
 
   private async procesarHoja(
     sheet: ExcelJS.Worksheet,
     total: MigracionResultado,
+    corrida: Corrida,
   ): Promise<void> {
     const cabeceras = this.leerCabeceras(sheet);
 
@@ -264,6 +409,7 @@ export class MigracionService {
           clasificacionHoja,
           tipoPorItem,
           total,
+          corrida,
         });
       } catch (err) {
         if (err instanceof DestinoNoResuelto) {
@@ -297,13 +443,29 @@ export class MigracionService {
     clasificacionHoja?: string;
     tipoPorItem: boolean;
     total: MigracionResultado;
+    corrida: Corrida;
   }): Promise<void> {
-    const { sheet, row, cabeceras, codigo, rfid, item, total } = ctx;
+    const { sheet, row, cabeceras, codigo, rfid, item, total, corrida } = ctx;
 
-    const responsable = this.valor(row, cabeceras, ['responsable']);
+    // Una o varias personas separadas por «/», cada una buscada en el padrón
+    // (con vínculo si está; si no, texto libre). La camioneta de un
+    // superintendente o del gerente se ubica por la primera.
+    //
+    // Una hoja **sin** columna «Responsable» no opina: los responsables que se
+    // cargaron desde la pantalla se conservan. Con la columna, el Excel manda
+    // (una celda vacía los quita), como en el resto de sus columnas.
+    const traeResponsables = cabeceras.mapa['responsable'] !== undefined;
+    const nombres = separarResponsables(
+      this.valor(row, cabeceras, ['responsable']),
+    );
+    const responsables = nombres.map((nombre) => {
+      const delPadron = this.resolucion.responsableDelPadron(nombre);
+      if (!delPadron) corrida.sinPadron.add(nombre);
+      return delPadron ?? { nombre };
+    });
     const destino: DestinoEquipo = this.resolucion.resolver(
       ctx.areaTexto ?? '',
-      responsable,
+      nombres[0],
     );
 
     // Admite rutas: «Taller de flotación > Bodega 1 > Estante A». Ver
@@ -311,26 +473,28 @@ export class MigracionService {
     // FormNext/mds/implementation_planUbicacionesJerarquicas.md.
     const ubicacionTexto =
       this.valor(row, cabeceras, ['ubicación', 'ubicacion']) ?? 'Sin Ubicación';
-    const ubicacion =
-      await this.ubicacionService.findOrCreateByRuta(ubicacionTexto);
+    const ubicacion = corrida.simular
+      ? await this.ubicacionService.buscarPorRuta(ubicacionTexto)
+      : await this.ubicacionService.findOrCreateByRuta(ubicacionTexto);
 
     const clasificacionTexto =
       this.clasificacionDeFila(row, cabeceras) ??
       ctx.clasificacionHoja ??
       item ??
       'Sin Clasificación';
-    const clasificacion =
-      await this.clasificacionService.findByNameOrCreate(clasificacionTexto);
+    const clasificacion = corrida.simular
+      ? await this.clasificacionService.buscarPorNombre(clasificacionTexto)
+      : await this.clasificacionService.findByNameOrCreate(clasificacionTexto);
 
     const cantidad = Number(this.valor(row, cabeceras, ['cantidad']) ?? 1);
 
     // En una hoja subdividida el tipo lo pone la fila. Si esa celda quedó
     // vacía se cae al nombre de la hoja —el equipo se guarda igual— pero se
     // avisa, porque significa que no aparecerá en el formulario de su tipo.
-    let tipoEquipo = sheet.name;
+    let tipoTexto = sheet.name;
     if (ctx.tipoPorItem) {
       if (item) {
-        tipoEquipo = item;
+        tipoTexto = item;
       } else {
         total.detalles.push(
           `'${sheet.name}' fila ${row.number} ('${codigo}'): sin 'Item'; ` +
@@ -338,6 +502,18 @@ export class MigracionService {
         );
       }
     }
+    // El tipo sale del catálogo (por clave, nombre o un nombre anterior), y
+    // cada columna de características va a la clave que le corresponde.
+    const columnasEspec = this.columnasDeEspecificaciones(
+      cabeceras,
+      ctx.columnasPropias,
+    );
+    const tipo = await this.tipoDeFila(
+      tipoTexto,
+      columnasEspec,
+      corrida,
+      total,
+    );
 
     const datos: Record<string, unknown> = {
       codigo,
@@ -372,15 +548,18 @@ export class MigracionService {
       frecuencia_uso: this.valor(row, cabeceras, ['frecuencia de uso']),
       estado: this.valor(row, cabeceras, ['estado']),
       observaciones: this.valor(row, cabeceras, ['observaciones']),
-      responsable,
-      tipo_equipo: tipoEquipo,
+      ...(traeResponsables && {
+        responsables: responsables.length ? responsables : undefined,
+      }),
+      tipo_equipo: tipo.clave,
       ambito: destino.ambito,
       area_id: destino.area_id,
       superintendencia_id: destino.superintendencia_id,
       gerencia_id: destino.gerencia_id,
       subarea: destino.subarea,
-      ubicacion_id: ubicacion._id as Types.ObjectId,
-      clasificacion_id: clasificacion._id as Types.ObjectId,
+      ubicacion_id: ubicacion?._id as Types.ObjectId | undefined,
+      clasificacion_id: clasificacion?._id as Types.ObjectId | undefined,
+      actualizadoPor: corrida.firma,
     };
 
     // La identidad es el par (código, RFID). `rfid: null` alcanza también a los
@@ -394,12 +573,74 @@ export class MigracionService {
     // equipos escribe en el mismo objeto, y una columna que el Excel no tiene
     // (porque se llenó a mano) desaparecía en la siguiente importación. El
     // Excel manda sobre sus propias columnas; lo demás se conserva.
-    const delExcel = this.especificaciones(row, cabeceras, ctx.columnasPropias);
+    //
+    // Los valores se convierten como en la pantalla (números, sí/no, fechas,
+    // listas), pero sin trabar la fila: lo que no cumple se guarda tal cual
+    // y queda en los avisos.
+    const delExcel = this.especificaciones(
+      row,
+      cabeceras,
+      ctx.columnasPropias,
+      tipo.caracteristicas,
+    );
+    const revisadas = revisarEspecificaciones(tipo.caracteristicas, delExcel, {
+      estricto: false,
+    });
+    if (revisadas.avisos.length) {
+      const avisos = corrida.avisosPorHoja.get(sheet.name) ?? [];
+      avisos.push(
+        ...revisadas.avisos.map(
+          (a) => `'${sheet.name}' fila ${row.number} ('${codigo}'): ${a}`,
+        ),
+      );
+      corrida.avisosPorHoja.set(sheet.name, avisos);
+    }
     datos.especificaciones = existente
-      ? { ...(existente.especificaciones ?? {}), ...delExcel }
-      : delExcel;
+      ? { ...(existente.especificaciones ?? {}), ...revisadas.valores }
+      : revisadas.valores;
+
+    const cambio = (accion: CambioDeFila['accion'], campos: string[]) =>
+      total.cambios.push({
+        hoja: sheet.name,
+        fila: row.number,
+        codigo,
+        accion,
+        campos,
+      });
+
+    if (corrida.simular) {
+      if (!ubicacion) {
+        total.detalles.push(
+          `'${sheet.name}' fila ${row.number} ('${codigo}'): ubicación nueva '${ubicacionTexto}'.`,
+        );
+      }
+      if (existente) {
+        const campos = this.camposQueCambian(existente, datos, {
+          ubicacionNueva: !ubicacion,
+          clasificacionNueva: !clasificacion,
+        });
+        if (campos.length) {
+          cambio('actualizar', campos);
+          total.actualizados++;
+        } else {
+          total.sinCambios++;
+        }
+      } else {
+        cambio('crear', []);
+        total.creados++;
+      }
+      return;
+    }
 
     if (existente) {
+      const campos = this.camposQueCambian(existente, datos, {
+        ubicacionNueva: false,
+        clasificacionNueva: false,
+      });
+      if (campos.length === 0) {
+        total.sinCambios++;
+        return;
+      }
       // Un equipo que sube de ámbito deja de pertenecer al anterior. Sin el
       // `$unset` quedaría con dos referencias y el selector lo mostraría dos
       // veces.
@@ -412,11 +653,84 @@ export class MigracionService {
       await this.equipoModel
         .findByIdAndUpdate(existente._id, { $set: set, $unset: unset })
         .exec();
+      cambio('actualizar', campos);
       total.actualizados++;
     } else {
-      await new this.equipoModel(datos).save();
+      await new this.equipoModel({ ...datos, creadoPor: corrida.firma }).save();
+      cambio('crear', []);
       total.creados++;
     }
+  }
+
+  /**
+   * Qué campos de un equipo que ya existe cambiaría la fila del Excel. Sirve
+   * para la vista previa y para no tocar (ni firmar) los que quedan igual.
+   */
+  private camposQueCambian(
+    existente: EquipoDocument,
+    datos: Record<string, unknown>,
+    nuevos: { ubicacionNueva: boolean; clasificacionNueva: boolean },
+  ): string[] {
+    const texto = (v: unknown) =>
+      v === undefined || v === null ? '' : String(v).trim();
+    const campos: string[] = [];
+    const doc = existente.toObject() as Record<string, unknown>;
+
+    for (const [k, v] of Object.entries(datos)) {
+      if (k === 'especificaciones' || k === 'actualizadoPor') continue;
+      if (k === 'responsables') {
+        const antes = unirResponsables(
+          (doc.responsables as Responsable[] | undefined) ?? [],
+        );
+        if (
+          antes !== unirResponsables((v as Responsable[] | undefined) ?? [])
+        ) {
+          campos.push('responsables');
+        }
+        continue;
+      }
+      if (k === 'ubicacion_id' && nuevos.ubicacionNueva) {
+        campos.push('ubicación');
+        continue;
+      }
+      if (k === 'clasificacion_id' && nuevos.clasificacionNueva) {
+        campos.push('clasificación');
+        continue;
+      }
+      if (texto(doc[k]) !== texto(v)) campos.push(k);
+    }
+
+    const antes = (doc.especificaciones ?? {}) as Record<string, unknown>;
+    const despues = (datos.especificaciones ?? {}) as Record<string, unknown>;
+    for (const k of new Set([...Object.keys(antes), ...Object.keys(despues)])) {
+      if (texto(antes[k]) !== texto(despues[k])) {
+        campos.push(`especificaciones.${k}`);
+      }
+    }
+    return campos;
+  }
+
+  /** Las cabeceras de la hoja que van a `especificaciones`. */
+  private columnasDeEspecificaciones(
+    cabeceras: Cabeceras,
+    columnasPropias: Set<number>,
+  ): string[] {
+    return Object.entries(cabeceras.original)
+      .filter(
+        ([nombre, col]) => !this.esColumnaPropia(nombre, col, columnasPropias),
+      )
+      .map(([nombre]) => nombre);
+  }
+
+  private esColumnaPropia(
+    nombre: string,
+    col: number,
+    columnasPropias: Set<number>,
+  ): boolean {
+    return (
+      columnasPropias.has(col) ||
+      this.camposComunesExcel.includes(nombre.toLowerCase())
+    );
   }
 
   // ── Lectura de la hoja ──────────────────────────────────────────────────
@@ -510,17 +824,26 @@ export class MigracionService {
   }
 
   /** Todo lo que la hoja trae y el modelo no tiene como campo propio. */
+  /**
+   * Todo lo que la hoja trae y el modelo no tiene como campo propio, con la
+   * clave de la característica del tipo que nombra la cabecera (por su clave
+   * o por su etiqueta). Una cabecera que el tipo no tiene —solo en una
+   * simulación, porque al aplicar el tipo ya la registró— va con su texto.
+   */
   private especificaciones(
     row: ExcelJS.Row,
     cabeceras: Cabeceras,
     columnasPropias: Set<number>,
+    caracteristicas: readonly Caracteristica[],
   ): Record<string, string> {
     const specs: Record<string, string> = {};
     for (const [nombre, col] of Object.entries(cabeceras.original)) {
-      if (columnasPropias.has(col)) continue;
-      if (this.camposComunesExcel.includes(nombre.toLowerCase())) continue;
+      if (this.esColumnaPropia(nombre, col, columnasPropias)) continue;
       const valor = this.getCellStringValue(row.getCell(col));
-      if (valor !== '') specs[nombre] = valor;
+      if (valor === '') continue;
+      const clave =
+        caracteristicaDeCabecera(caracteristicas, nombre)?.name ?? nombre;
+      specs[clave] = valor;
     }
     return specs;
   }

@@ -4,6 +4,7 @@ import { EquiposService } from './equipos.service';
 import { MigracionService } from './migracion.service';
 import { EquiposExcelService } from './equipos-excel.service';
 import { ResolucionOrganizacionalService } from './importacion/resolucion-organizacional.service';
+import { RespaldoInventarioService } from './importacion/respaldo-inventario.service';
 import { EquiposController } from './equipos.controller';
 import { Equipo, EquipoSchema } from './schemas/equipo.schema';
 import { ConfigFormularioModule } from '../config-formulario/config-formulario.module';
@@ -41,6 +42,7 @@ import {
     MigracionService,
     EquiposExcelService,
     ResolucionOrganizacionalService,
+    RespaldoInventarioService,
   ],
   exports: [EquiposService, MigracionService, ResolucionOrganizacionalService],
 })

@@ -150,6 +150,23 @@ export class TrabajadoresController {
     return this.trabajadoresService.findAllNames();
   }
 
+  // ⚠️ IMPORTANTE: Este endpoint DEBE ir ANTES de @Get(':id')
+  @Get('opciones')
+  @Roles(
+    Role.ADMIN,
+    Role.TECNICO,
+    Role.SUPERVISOR,
+    Role.SUPERINTENDENTE,
+    Role.INSPECTOR,
+  )
+  @ApiOperation({
+    summary:
+      'Padrón liviano para elegir personas: id, nombre, puesto y área (p. ej. responsables de un equipo)',
+  })
+  async opciones() {
+    return this.trabajadoresService.opciones();
+  }
+
   @Get('buscar/autocomplete')
   @Roles(
     Role.ADMIN,

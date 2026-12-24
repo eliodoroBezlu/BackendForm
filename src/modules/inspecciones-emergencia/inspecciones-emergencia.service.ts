@@ -14,6 +14,14 @@ import { FormularioInspeccionEmergencia } from './schemas/inspeccion-emergencia.
 import { isValidObjectId, Model } from 'mongoose';
 import { InjectModel } from '@nestjs/mongoose';
 import { ExtintorService } from '../extintor/extintor.service';
+import { escaparRegex } from '../../common/utils/escapar-regex.util';
+import {
+  estadoDeExtintor,
+  estadosDelMes,
+  normalizarCodigoExtintor,
+  resumenDelMes,
+  type RevisionExtintor,
+} from './domain/estado-extintores-del-mes';
 import { Area } from '../area/schemas/area.schema';
 import {
   AreaDelMaestro,
@@ -428,5 +436,101 @@ export class InspeccionesEmergenciaService {
       tag: inspeccion.tag,
       inspeccionado: true,
     }));
+  }
+
+  /**
+   * Los extintores activos del área con su estado de inspección **en ese mes
+   * y año**: inspeccionado, con observaciones (alguna verificación con X) o
+   * no inspeccionado. Sale de los formularios (cada mes guarda los
+   * extintores revisados), no de la marca `extintor.inspeccionado`, que solo
+   * vale para el mes en curso.
+   */
+  async extintoresDelMes(area: string, mes: string, anio: number) {
+    if (!area?.trim()) throw new BadRequestException('Falta el área');
+    if (!esMesValido(mes))
+      throw new BadRequestException(`Mes no válido: ${mes}`);
+    if (!Number.isInteger(anio)) throw new BadRequestException('Año no válido');
+
+    const { extintores } = await this.extintorService.findByArea(area);
+    const codigos = extintores.map((e) => e.CodigoExtintor).filter(Boolean);
+    const ruta = `meses.${mes}.inspeccionesExtintor`;
+    // Los formularios del área, y además cualquiera que nombre a uno de sus
+    // extintores (por si el extintor cambió de área a mitad de año).
+    const formularios = await this.inspeccionEmergenciaModel
+      .find({
+        año: anio,
+        periodo: periodoDeMes(mes),
+        estado: { $ne: 'archivado' },
+        $or: [
+          { area: new RegExp(`^${escaparRegex(area.trim())}$`, 'i') },
+          { [`${ruta}.codigo`]: { $in: codigos } },
+        ],
+      })
+      .select(`area tag ${ruta}`)
+      .lean<
+        {
+          area?: string;
+          meses?: Record<string, { inspeccionesExtintor?: RevisionExtintor[] }>;
+        }[]
+      >()
+      .exec();
+
+    const estados = estadosDelMes(
+      formularios.flatMap((f) => f.meses?.[mes]?.inspeccionesExtintor ?? []),
+    );
+    // Los que se revisaron ese mes en un formulario del área pero hoy están
+    // dados de baja: el mes pasado existían y se inspeccionaron.
+    const activos = new Set(
+      extintores.map((e) => normalizarCodigoExtintor(e.CodigoExtintor)),
+    );
+    const delArea = (a?: string) =>
+      (a ?? '').trim().toLowerCase() === area.trim().toLowerCase();
+    const revisadosFuera = [
+      ...new Set(
+        formularios
+          .filter((f) => delArea(f.area))
+          .flatMap((f) => f.meses?.[mes]?.inspeccionesExtintor ?? [])
+          .map((r) => r.codigo)
+          .filter(
+            (c): c is string =>
+              !!c && !activos.has(normalizarCodigoExtintor(c)),
+          ),
+      ),
+    ];
+    // Uno por código, aunque el mismo extintor esté repetido en la colección.
+    const deBaja = [
+      ...new Map(
+        (await this.extintorService.findByCodigosIncluyendoBaja(revisadosFuera))
+          .filter(
+            (e) => !activos.has(normalizarCodigoExtintor(e.CodigoExtintor)),
+          )
+          .map((e) => [normalizarCodigoExtintor(e.CodigoExtintor), e]),
+      ).values(),
+    ];
+
+    const filas = [...extintores, ...deBaja].map((e) => {
+      const delMes = estadoDeExtintor(estados, e.CodigoExtintor);
+      return {
+        _id: e._id,
+        CodigoExtintor: e.CodigoExtintor,
+        Ubicacion: e.Ubicacion,
+        area: e.area,
+        tag: e.tag,
+        activo: e.activo,
+        estadoMes: delMes.estado,
+        fechaInspeccion: delMes.fechaInspeccion,
+        fallas: delMes.fallas,
+        observaciones: delMes.observaciones,
+      };
+    });
+    return {
+      area,
+      mes,
+      anio,
+      resumen: resumenDelMes(
+        filas.map((f) => ({ estado: f.estadoMes, fallas: f.fallas })),
+      ),
+      extintores: filas,
+    };
   }
 }

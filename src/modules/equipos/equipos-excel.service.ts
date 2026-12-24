@@ -3,7 +3,11 @@ import * as ExcelJS from 'exceljs';
 import { join } from 'path';
 import { readFile } from 'fs/promises';
 import { Equipo } from './schemas/equipo.schema';
+import { unirResponsables } from './domain/responsables';
 import { resizeImageBuffer } from '../../common/utils/image-resize.util';
+import { ConfigFormularioService } from '../config-formulario/config-formulario.service';
+import { ConfigFormulario } from '../config-formulario/schemas/config-formulario.schema';
+import { nombreDeTipo } from '../config-formulario/domain/tipos-equipo';
 
 /**
  * Genera el Excel de inventario: una hoja por `tipo_equipo`, una fila por
@@ -68,6 +72,8 @@ export class EquiposExcelService {
    */
   private nombresDeHojaUsados: Map<string, number>;
 
+  constructor(private readonly tiposEquipo: ConfigFormularioService) {}
+
   async generar(
     equipos: Equipo[],
   ): Promise<{ buffer: Buffer; tipos: string[] }> {
@@ -79,10 +85,18 @@ export class EquiposExcelService {
     const workbook = new ExcelJS.Workbook();
     const incluirFotos = equipos.length <= EquiposExcelService.LIMITE_FOTOS;
     this.nombresDeHojaUsados = new Map();
+    const tipos = new Map(
+      (await this.tiposEquipo.findAll()).map((t) => [t.tipo_equipo, t]),
+    );
 
+    // La hoja lleva el nombre visible del tipo; el importador lo reconoce
+    // (también por su clave o un nombre anterior).
     for (const [tipoEquipo, equiposDelTipo] of grupos) {
-      const hoja = workbook.addWorksheet(this.nombreHoja(tipoEquipo));
-      await this.llenarHoja(hoja, equiposDelTipo, incluirFotos);
+      const tipo = tipos.get(tipoEquipo);
+      const hoja = workbook.addWorksheet(
+        this.nombreHoja(tipo ? nombreDeTipo(tipo) : tipoEquipo),
+      );
+      await this.llenarHoja(hoja, equiposDelTipo, incluirFotos, tipo);
     }
 
     const buffer = (await workbook.xlsx.writeBuffer()) as unknown as Buffer;
@@ -106,13 +120,18 @@ export class EquiposExcelService {
     hoja: ExcelJS.Worksheet,
     equipos: Equipo[],
     incluirFotos: boolean,
+    tipo?: ConfigFormulario,
   ): Promise<void> {
-    const clavesEspecificaciones = this.unirClavesEspecificaciones(equipos);
+    const clavesEspecificaciones = this.clavesEnOrden(equipos, tipo);
+    const etiqueta = new Map(
+      (tipo?.campos ?? []).map((c) => [c.name, c.label]),
+    );
     hoja.columns = [
       { header: 'Foto', key: 'foto', width: 14 },
       ...EquiposExcelService.COLUMNAS_FIJAS,
       ...clavesEspecificaciones.map((clave) => ({
-        header: clave,
+        // La etiqueta: el importador la reconoce igual que la clave.
+        header: etiqueta.get(clave) ?? clave,
         key: `spec__${clave}`,
         width: 18,
       })),
@@ -133,7 +152,7 @@ export class EquiposExcelService {
         ambitoTexto: this.textoAmbito(equipo),
         ubicacionTexto: this.rutaDe(equipo.ubicacion_id),
         clasificacionTexto: this.nombreDe(equipo.clasificacion_id),
-        responsable: equipo.responsable ?? '',
+        responsable: unirResponsables(equipo.responsables),
         estado: equipo.estado ?? '',
         frecuencia_uso: equipo.frecuencia_uso ?? '',
         observaciones: equipo.observaciones ?? '',
@@ -186,14 +205,24 @@ export class EquiposExcelService {
     return this.nombreDe(equipo.gerencia_id);
   }
 
-  private unirClavesEspecificaciones(equipos: Equipo[]): string[] {
-    const claves = new Set<string>();
+  /**
+   * Las columnas de características: primero las vigentes del tipo, en su
+   * orden (aunque ningún equipo las tenga cargadas, para que el Excel sirva
+   * de planilla); después las que algún equipo tiene y el tipo ya no pide.
+   */
+  private clavesEnOrden(equipos: Equipo[], tipo?: ConfigFormulario): string[] {
+    const vigentes = [...(tipo?.campos ?? [])]
+      .filter((c) => !c.obsoleto)
+      .sort((a, b) => (a.orden ?? 0) - (b.orden ?? 0))
+      .map((c) => c.name);
+    const enDatos = new Set<string>();
     for (const equipo of equipos) {
       Object.keys(equipo.especificaciones ?? {}).forEach((clave) =>
-        claves.add(clave),
+        enDatos.add(clave),
       );
     }
-    return Array.from(claves).sort();
+    const resto = [...enDatos].filter((c) => !vigentes.includes(c)).sort();
+    return [...vigentes, ...resto];
   }
 
   private filaDeEspecificaciones(

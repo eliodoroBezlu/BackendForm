@@ -8,6 +8,7 @@ import {
   IsDateString,
   IsArray,
   IsBoolean,
+  IsMongoId,
 } from 'class-validator';
 import { InspectionStatus } from '../types/IProps';
 
@@ -62,6 +63,17 @@ export class CreateInspectionHerraEquipoDto {
   @IsString()
   @IsOptional()
   rfidEquipo?: string;
+
+  /** El equipo del inventario elegido en la cabecera. */
+  @IsMongoId()
+  @IsOptional()
+  equipo_id?: string;
+
+  /** SPCC: los equipos elegidos en cada sección. */
+  @IsArray()
+  @IsMongoId({ each: true })
+  @IsOptional()
+  equipos_ids?: string[];
 
   @IsObject()
   @IsNotEmpty()

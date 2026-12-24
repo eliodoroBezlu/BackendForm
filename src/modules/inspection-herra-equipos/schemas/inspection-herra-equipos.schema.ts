@@ -145,6 +145,61 @@ export class ApprovalData {
   supervisorComments?: string;
 }
 
+/** Una pregunta crítica que no cumplió. Ver `domain/control-inteligente.ts`. */
+@Schema({ _id: false })
+export class FallaCriticaGuardada {
+  @Prop()
+  seccion: string;
+
+  @Prop()
+  numero: number;
+
+  @Prop()
+  pregunta: string;
+
+  @Prop()
+  respuesta: string;
+
+  @Prop()
+  observacion: string;
+}
+
+/** Cómo quedó cada equipo revisado (en el SPCC, uno por elemento). */
+@Schema({ _id: false })
+export class EquipoControlado {
+  @Prop({ type: Types.ObjectId, ref: 'Equipo' })
+  equipo_id: Types.ObjectId;
+
+  @Prop()
+  codigo: string;
+
+  @Prop()
+  descripcion?: string;
+
+  @Prop()
+  tipo: string;
+
+  @Prop({ enum: ['cumple', 'inoperativo'] })
+  resultado: 'cumple' | 'inoperativo';
+
+  /** El estado que tenía, si esta inspección se lo cambió. */
+  @Prop()
+  estadoAnterior?: string;
+}
+
+@Schema({ _id: false })
+export class ControlInteligente {
+  @Prop({ required: true })
+  evaluadoEn: Date;
+
+  @Prop({ type: [SchemaFactory.createForClass(FallaCriticaGuardada)] })
+  fallas: FallaCriticaGuardada[];
+
+  /** Vacío si el equipo no se reconoció en el inventario. */
+  @Prop({ type: [SchemaFactory.createForClass(EquipoControlado)] })
+  equipos: EquipoControlado[];
+}
+
 // ============================================
 // SCHEMA PRINCIPAL - InspectionHerraEquipos
 // ============================================
@@ -264,6 +319,37 @@ export class InspectionHerraEquipos {
   @Prop({ required: false, index: true })
   rfidEquipo?: string;
 
+  /**
+   * El equipo del inventario que se inspeccionó.
+   *
+   * `verification` sigue guardando la **copia** de lo que vio el inspector
+   * (marca, ubicación…), que no cambia si mañana se edita el equipo: la
+   * inspección es un registro histórico. El vínculo se suma para poder armar
+   * el historial de cada equipo y para que `codigoEquipo`/`rfidEquipo` salgan
+   * del equipo y no de adivinar el campo de la cabecera.
+   */
+  @Prop({ type: Types.ObjectId, ref: 'Equipo', required: false, index: true })
+  equipo_id?: Types.ObjectId;
+
+  /**
+   * SPCC: el formulario revisa varios elementos (arnés, conectores,
+   * retráctil), cada uno elegido en su sección. Uno por elemento.
+   */
+  @Prop({
+    type: [Types.ObjectId],
+    ref: 'Equipo',
+    default: undefined,
+    index: true,
+  })
+  equipos_ids?: Types.ObjectId[];
+
+  /**
+   * El resultado del control inteligente. Lo escribe solo el servidor al
+   * terminar la inspección; las anteriores a él no lo tienen.
+   */
+  @Prop({ type: SchemaFactory.createForClass(ControlInteligente) })
+  controlInteligente?: ControlInteligente;
+
   // ============================================
   // BORRADO LÓGICO
   // ============================================
@@ -303,6 +389,11 @@ InspectionHerraEquiposSchema.index({ templateCode: 1, status: 1 });
 InspectionHerraEquiposSchema.index({ submittedAt: -1 });
 InspectionHerraEquiposSchema.index({ 'verification.numeroPlaca': 1 });
 InspectionHerraEquiposSchema.index({ submittedBy: 1 });
+// La campana: equipos que quedaron inoperativos hace poco.
+InspectionHerraEquiposSchema.index({
+  'controlInteligente.equipos.resultado': 1,
+  'controlInteligente.evaluadoEn': -1,
+});
 // ✅ NUEVO: Índice para búsquedas de aprobación
 InspectionHerraEquiposSchema.index({ status: 1, requiresApproval: 1 });
 InspectionHerraEquiposSchema.index({ 'approval.status': 1 });

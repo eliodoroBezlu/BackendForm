@@ -10,13 +10,13 @@ import { ES_PUBLICO } from '../../common/nucleo/publico.decorator';
  * argumentos— y que ninguna ruta quede abierta sin autenticación.
  *
  * Un parámetro cambiado de sitio no rompe la compilación cuando ambos son
- * `string`: `check-status` recibiría el código de plantilla como identificador
+ * `string`: `control-de-usos` recibiría el código de plantilla como código
  * de equipo y respondería con datos de otro equipo.
  */
 describe('EquipmentTrackingController', () => {
   let controller: EquipmentTrackingController;
   let servicio: {
-    checkEquipmentStatus: jest.Mock;
+    verificarControlDeUsos: jest.Mock;
     resetPreUsoCounter: jest.Mock;
     listarDisponibilidad: jest.Mock;
     getDashboardData: jest.Mock;
@@ -27,7 +27,7 @@ describe('EquipmentTrackingController', () => {
 
   beforeEach(async () => {
     servicio = {
-      checkEquipmentStatus: jest.fn().mockResolvedValue({ canProceed: true }),
+      verificarControlDeUsos: jest.fn().mockResolvedValue({ aplica: false }),
       resetPreUsoCounter: jest.fn().mockResolvedValue({ ok: true }),
       listarDisponibilidad: jest.fn().mockResolvedValue([]),
       getDashboardData: jest.fn().mockResolvedValue({}),
@@ -45,26 +45,26 @@ describe('EquipmentTrackingController', () => {
     );
   });
 
-  describe('check-status', () => {
-    it('mapea equipmentId y templateCode a sus campos correctos', async () => {
-      await controller.checkEquipmentStatus('TAG-001', '3.04.P37.F24');
+  describe('control-de-usos', () => {
+    it('mapea codigo y templateCode a sus campos correctos', async () => {
+      await controller.verificarControlDeUsos('TAG-001', '3.04.P37.F24');
 
-      expect(servicio.checkEquipmentStatus).toHaveBeenCalledWith({
-        equipmentId: 'TAG-001',
-        requestedTemplateCode: '3.04.P37.F24',
+      expect(servicio.verificarControlDeUsos).toHaveBeenCalledWith({
+        codigo: 'TAG-001',
+        templateCode: '3.04.P37.F24',
       });
     });
 
     it('devuelve tal cual lo que decide el servicio', async () => {
-      servicio.checkEquipmentStatus.mockResolvedValue({
-        canProceed: true,
-        shouldRedirect: true,
-        openForm: '3.04.P37.F25',
+      servicio.verificarControlDeUsos.mockResolvedValue({
+        aplica: true,
+        redirigir: true,
+        abrir: '3.04.P37.F25',
       });
 
       await expect(
-        controller.checkEquipmentStatus('TAG-001', '3.04.P37.F24'),
-      ).resolves.toMatchObject({ shouldRedirect: true });
+        controller.verificarControlDeUsos('TAG-001', '3.04.P37.F24'),
+      ).resolves.toMatchObject({ redirigir: true });
     });
   });
 
@@ -102,7 +102,7 @@ describe('EquipmentTrackingController', () => {
   describe('superficie de seguridad', () => {
     it('ninguna ruta esta abierta al publico', () => {
       const rutas = [
-        'checkEquipmentStatus',
+        'verificarControlDeUsos',
         'resetCounter',
         'listarDisponibilidad',
         'getDashboard',

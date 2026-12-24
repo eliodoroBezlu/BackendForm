@@ -29,6 +29,8 @@ const PUBLICAS_ESPERADAS: Record<string, string> = {
   'AuthController.inspectorLogin': 'valida su propia API Key',
   'ConfigBienvenidaController.obtener':
     'la pantalla de bienvenida se dibuja mientras se valida la sesión, así que se lee sin token; solo devuelve decoración',
+  'CharlasMaterialController.abrir':
+    'lo abre el QR de la charla desde el celular de quien la escucha, sin cuenta; solo entrega el PDF',
   'SaludController.vivo': 'sonda de liveness',
   'SaludController.listo': 'sonda de readiness',
 };

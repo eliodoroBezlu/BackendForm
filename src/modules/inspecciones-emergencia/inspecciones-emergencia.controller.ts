@@ -243,6 +243,24 @@ export class InspeccionesEmergenciaController {
     }
   }
 
+  /**
+   * Los extintores del área con su estado en ese mes y año (inspeccionado,
+   * con observaciones o no inspeccionado), calculado desde los formularios.
+   * GET /inspecciones-emergencia/extintores-del-mes?area=Molienda&mes=OCTUBRE&anio=2026
+   */
+  @Get('extintores-del-mes')
+  extintoresDelMes(
+    @Query('area') area: string,
+    @Query('mes') mes: string,
+    @Query('anio') anio: string,
+  ) {
+    return this.inspeccionesEmergenciaService.extintoresDelMes(
+      area,
+      mes,
+      Number(anio),
+    );
+  }
+
   @Get('verificar-inspecciones')
   async verificarInspecciones(
     @Query('area') area: string,
