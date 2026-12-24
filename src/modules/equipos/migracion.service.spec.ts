@@ -72,6 +72,9 @@ describe('MigracionService', () => {
       creados.push(data);
     }
     save = jest.fn().mockResolvedValue(this);
+    static find = jest.fn().mockReturnValue({
+      exec: jest.fn().mockResolvedValue([]),
+    });
     static findOne = jest.fn().mockReturnValue({
       exec: jest.fn().mockResolvedValue(null),
     });
@@ -107,11 +110,13 @@ describe('MigracionService', () => {
   /** Un equipo que ya existe en la base. */
   const yaExiste = (doc: Record<string, unknown>) => {
     const existente = { _id: 'e1', especificaciones: {}, ...doc };
-    MockEquipoModel.findOne.mockReturnValueOnce({
-      exec: jest.fn().mockResolvedValue({
-        ...existente,
-        toObject: () => existente,
-      }),
+    MockEquipoModel.find.mockReturnValueOnce({
+      exec: jest.fn().mockResolvedValue([
+        {
+          ...existente,
+          toObject: () => existente,
+        },
+      ]),
     });
     MockEquipoModel.findByIdAndUpdate.mockReturnValueOnce({
       exec: jest.fn().mockResolvedValue(null),
@@ -157,7 +162,10 @@ describe('MigracionService', () => {
     });
 
     it('una hoja sin la columna conserva los responsables del equipo', async () => {
-      yaExiste({ responsables: [{ nombre: 'Ana Quispe' }] });
+      yaExiste({
+        codigo: 'ZM-ES-ML-0001',
+        responsables: [{ nombre: 'Ana Quispe' }],
+      });
       const wb = new ExcelJS.Workbook();
       const ws = wb.addWorksheet('Escalera');
       ws.addRow(['Item', 'Area', 'Cód. Nuevo Asig']);
@@ -169,7 +177,10 @@ describe('MigracionService', () => {
     });
 
     it('con la columna, una celda vacía quita los responsables', async () => {
-      yaExiste({ responsables: [{ nombre: 'Ana Quispe' }] });
+      yaExiste({
+        codigo: 'L-215',
+        responsables: [{ nombre: 'Ana Quispe' }],
+      });
       await service.ejecutarMigracionDesdeBuffer(await libro(''));
       expect(cambio().$unset).toHaveProperty('responsables');
     });
@@ -234,6 +245,41 @@ describe('MigracionService', () => {
       expect(r.sinCambios).toBe(1);
       expect(MockEquipoModel.findByIdAndUpdate).not.toHaveBeenCalled();
     });
+  });
+
+  it('lee la base una vez, no una vez por fila', async () => {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Vehiculos');
+    ws.addRow(['Item', 'Area', 'Cód. Nuevo Asig', 'Ubicación']);
+    for (let i = 0; i < 60; i++)
+      ws.addRow(['Vehiculo', 'Molienda', `L-${i}`, 'Patio']);
+
+    const r = await service.ejecutarMigracionDesdeBuffer(await aBuffer(wb));
+
+    expect(r.creados).toBe(60);
+    expect(MockEquipoModel.find).toHaveBeenCalledTimes(1);
+    expect(MockEquipoModel.findOne).not.toHaveBeenCalled();
+    expect(mockUbicacionService.findOrCreateByRuta).toHaveBeenCalledTimes(1);
+    expect(mockClasificacionService.findByNameOrCreate).toHaveBeenCalledTimes(
+      1,
+    );
+  });
+
+  it('una fila que no se puede guardar no detiene a las demás', async () => {
+    yaExiste({ codigo: 'L-1', marca: 'Toyota' });
+    MockEquipoModel.findByIdAndUpdate.mockReset().mockReturnValue({
+      exec: jest.fn().mockRejectedValue(new Error('RFID repetido')),
+    });
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Vehiculos');
+    ws.addRow(['Item', 'Area', 'Cód. Nuevo Asig', 'Marca']);
+    ws.addRow(['Vehiculo', 'Molienda', 'L-1', 'Nissan']);
+    ws.addRow(['Vehiculo', 'Molienda', 'L-2', 'Nissan']);
+
+    const r = await service.ejecutarMigracionDesdeBuffer(await aBuffer(wb));
+
+    expect(r).toMatchObject({ creados: 1, actualizados: 0, omitidos: 1 });
+    expect(r.detalles.join()).toContain('RFID repetido');
   });
 
   describe('simulación', () => {

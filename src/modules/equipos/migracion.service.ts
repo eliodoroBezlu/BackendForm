@@ -72,7 +72,30 @@ interface Corrida {
   tipos: Map<string, { clave: string; caracteristicas: Caracteristica[] }>;
   sinPadron: Set<string>;
   avisosPorHoja: Map<string, string[]>;
+  /**
+   * Lo que se consulta por fila, leído una sola vez. Con la base en otra
+   * máquina, tres consultas por cada una de las 1.900 filas tardaban más que
+   * lo que el proxy espera, y la página se quedaba en «Leyendo el Excel…».
+   */
+  equipos: Map<string, EquipoDocument>;
+  ubicaciones: Map<string, UbicacionLeida>;
+  clasificaciones: Map<string, ClasificacionLeida>;
+  /** Equipos ya escritos en esta corrida: si se repiten, se vuelven a leer. */
+  escritos: Set<string>;
+  /** Escrituras en curso; van en tandas y no de a una. */
+  pendientes: Promise<void>[];
 }
+
+type UbicacionLeida = Awaited<ReturnType<UbicacionService['buscarPorRuta']>>;
+type ClasificacionLeida = Awaited<
+  ReturnType<ClasificacionService['buscarPorNombre']>
+>;
+
+const ESCRITURAS_A_LA_VEZ = 25;
+
+/** La identidad de un equipo: su código y su RFID (o ninguno). */
+const claveDeEquipo = (codigo: string, rfid?: string | null): string =>
+  JSON.stringify([codigo, rfid ?? null]);
 
 /** Máximo de avisos de valores por hoja en el informe. */
 const MAX_AVISOS_POR_HOJA = 15;
@@ -235,7 +258,16 @@ export class MigracionService {
       tipos: new Map(),
       sinPadron: new Set(),
       avisosPorHoja: new Map(),
+      equipos: new Map(),
+      ubicaciones: new Map(),
+      clasificaciones: new Map(),
+      escritos: new Set(),
+      pendientes: [],
     };
+    for (const e of await this.equipoModel.find().exec()) {
+      const clave = claveDeEquipo(e.codigo, e.rfid);
+      if (!corrida.equipos.has(clave)) corrida.equipos.set(clave, e);
+    }
 
     // Antes de escribir, una copia de lo que se puede tocar: el inventario,
     // los tipos, las ubicaciones y las clasificaciones.
@@ -419,16 +451,41 @@ export class MigracionService {
           );
           continue;
         }
-        const detalle = mensajeDeError(err);
-        this.logger.error(
-          `Error procesando fila ${r} en '${sheet.name}': ${detalle}`,
-        );
-        total.omitidos++;
-        total.detalles.push(
-          `Error en fila ${r} de '${sheet.name}': ${detalle}`,
-        );
+        this.anotarFallo(err, sheet.name, r, total);
+      }
+      if (corrida.pendientes.length >= ESCRITURAS_A_LA_VEZ) {
+        await this.terminarEscrituras(corrida);
       }
     }
+    await this.terminarEscrituras(corrida);
+  }
+
+  /** Una fila que no se pudo guardar no detiene a las demás. */
+  private anotarFallo(
+    err: unknown,
+    hoja: string,
+    fila: number,
+    total: MigracionResultado,
+  ): void {
+    const detalle = mensajeDeError(err);
+    this.logger.error(`Error procesando fila ${fila} en '${hoja}': ${detalle}`);
+    total.omitidos++;
+    total.detalles.push(`Error en fila ${fila} de '${hoja}': ${detalle}`);
+  }
+
+  private async terminarEscrituras(corrida: Corrida): Promise<void> {
+    await Promise.all(corrida.pendientes);
+    corrida.pendientes = [];
+  }
+
+  /** `leer` una sola vez por texto; lo demás sale de lo ya leído. */
+  private async unaVez<T>(
+    leidos: Map<string, T>,
+    texto: string,
+    leer: () => Promise<T>,
+  ): Promise<T> {
+    if (!leidos.has(texto)) leidos.set(texto, await leer());
+    return leidos.get(texto) as T;
   }
 
   private async guardarFila(ctx: {
@@ -473,18 +530,28 @@ export class MigracionService {
     // FormNext/mds/implementation_planUbicacionesJerarquicas.md.
     const ubicacionTexto =
       this.valor(row, cabeceras, ['ubicación', 'ubicacion']) ?? 'Sin Ubicación';
-    const ubicacion = corrida.simular
-      ? await this.ubicacionService.buscarPorRuta(ubicacionTexto)
-      : await this.ubicacionService.findOrCreateByRuta(ubicacionTexto);
+    const ubicacion = await this.unaVez(
+      corrida.ubicaciones,
+      ubicacionTexto,
+      (): Promise<UbicacionLeida> =>
+        corrida.simular
+          ? this.ubicacionService.buscarPorRuta(ubicacionTexto)
+          : this.ubicacionService.findOrCreateByRuta(ubicacionTexto),
+    );
 
     const clasificacionTexto =
       this.clasificacionDeFila(row, cabeceras) ??
       ctx.clasificacionHoja ??
       item ??
       'Sin Clasificación';
-    const clasificacion = corrida.simular
-      ? await this.clasificacionService.buscarPorNombre(clasificacionTexto)
-      : await this.clasificacionService.findByNameOrCreate(clasificacionTexto);
+    const clasificacion = await this.unaVez(
+      corrida.clasificaciones,
+      clasificacionTexto,
+      (): Promise<ClasificacionLeida> =>
+        corrida.simular
+          ? this.clasificacionService.buscarPorNombre(clasificacionTexto)
+          : this.clasificacionService.findByNameOrCreate(clasificacionTexto),
+    );
 
     const cantidad = Number(this.valor(row, cabeceras, ['cantidad']) ?? 1);
 
@@ -565,9 +632,14 @@ export class MigracionService {
     // La identidad es el par (código, RFID). `rfid: null` alcanza también a los
     // documentos que no tienen el campo, que es el caso de todo lo que no lleva
     // tag físico.
-    const existente = await this.equipoModel
-      .findOne({ codigo, rfid: rfid ?? null })
-      .exec();
+    const clave = claveDeEquipo(codigo, rfid);
+    let existente = corrida.equipos.get(clave) ?? null;
+    if (corrida.escritos.has(clave)) {
+      await this.terminarEscrituras(corrida);
+      existente = await this.equipoModel
+        .findOne({ codigo, rfid: rfid ?? null })
+        .exec();
+    }
 
     // Las especificaciones se **fusionan**, no se reemplazan: el panel de
     // equipos escribe en el mismo objeto, y una columna que el Excel no tiene
@@ -632,6 +704,15 @@ export class MigracionService {
       return;
     }
 
+    const escribir = (tarea: () => Promise<void>) => {
+      corrida.escritos.add(clave);
+      corrida.pendientes.push(
+        tarea().catch((err: unknown) =>
+          this.anotarFallo(err, sheet.name, row.number, total),
+        ),
+      );
+    };
+
     if (existente) {
       const campos = this.camposQueCambian(existente, datos, {
         ubicacionNueva: false,
@@ -650,15 +731,23 @@ export class MigracionService {
         if (v === undefined) unset[k] = '';
         else set[k] = v;
       }
-      await this.equipoModel
-        .findByIdAndUpdate(existente._id, { $set: set, $unset: unset })
-        .exec();
-      cambio('actualizar', campos);
-      total.actualizados++;
+      const id = existente._id;
+      escribir(async () => {
+        await this.equipoModel
+          .findByIdAndUpdate(id, { $set: set, $unset: unset })
+          .exec();
+        cambio('actualizar', campos);
+        total.actualizados++;
+      });
     } else {
-      await new this.equipoModel({ ...datos, creadoPor: corrida.firma }).save();
-      cambio('crear', []);
-      total.creados++;
+      escribir(async () => {
+        await new this.equipoModel({
+          ...datos,
+          creadoPor: corrida.firma,
+        }).save();
+        cambio('crear', []);
+        total.creados++;
+      });
     }
   }
 
