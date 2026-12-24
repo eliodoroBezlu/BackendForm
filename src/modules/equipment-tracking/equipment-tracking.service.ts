@@ -17,6 +17,12 @@ import {
 } from './types/inspection-frequency.type';
 import { TemplateHerraEquiposService } from '../template-herra-equipos/template-herra-equipos.service';
 import { EquiposService } from '../equipos/equipos.service';
+import { normalizarCodigoEquipo } from '../template-herra-equipos/domain/control-de-usos';
+import {
+  DecisionDeUsos,
+  decidirPlantilla,
+  sumarUso,
+} from './domain/decision-de-usos';
 
 export interface DisponibilidadEquipo {
   codigo: string;
@@ -38,205 +44,123 @@ export class EquipmentTrackingService {
   ) {}
 
   // ============================================
-  // ✅ VERIFICACIÓN DE TAG Y DECISIÓN DE FORMULARIO
+  // CONTROL DE USOS (configurado en la plantilla)
   // ============================================
 
-  async checkEquipmentStatus(params: {
-    equipmentId: string;
-    requestedTemplateCode: string;
-  }): Promise<{
-    canProceed: boolean;
-    openForm: string;
-    message: string;
-    shouldRedirect: boolean;
-    trackingData?: {
-      preUsoCount?: number;
-      usageInterval?: number;
-      remainingUses?: number;
-      lastInspection?: Date;
-    };
-  }> {
-    const { equipmentId, requestedTemplateCode } = params;
+  /**
+   * Qué plantilla le toca a un equipo según el control de usos de las
+   * plantillas (ver `template-herra-equipos/domain/control-de-usos.ts`): el
+   * pre-uso cuenta, y al completar los usos el equipo exige la frecuente.
+   * Una plantilla que no participa de ningún control devuelve `aplica: false`.
+   */
+  async verificarControlDeUsos(params: {
+    codigo: string;
+    templateCode: string;
+  }): Promise<DecisionDeUsos> {
+    const codigo = normalizarCodigoEquipo(params.codigo ?? '');
+    const pedida = params.templateCode;
+    const [propia, previa] = await Promise.all([
+      this.templateHerraEquiposService.reglaPropia(pedida),
+      this.templateHerraEquiposService.reglaQueExige(pedida),
+    ]);
+    if (!codigo || (!propia && !previa)) {
+      return decidirPlantilla({
+        codigo,
+        pedida,
+        usosPropios: 0,
+        usosPrevia: 0,
+      });
+    }
+    const [usosPropios, usosPrevia] = await Promise.all([
+      propia ? this.usosDe(codigo, pedida) : 0,
+      previa ? this.usosDe(codigo, previa.plantilla) : 0,
+    ]);
+    return decidirPlantilla({
+      codigo,
+      pedida,
+      propia: propia ?? undefined,
+      usosPropios,
+      previa: previa ?? undefined,
+      usosPrevia,
+    });
+  }
 
-    this.logger.log(
-      `🔍 Verificando TAG: ${equipmentId} para form: ${requestedTemplateCode}`,
-    );
+  /**
+   * Anota una inspección terminada (enviada sin aprobación, o aprobada): si
+   * su plantilla cuenta usos, suma uno; si es la siguiente de otra, pone en
+   * cero la cuenta de esa otra para el equipo.
+   */
+  async registrarControlDeUsos(params: {
+    codigo?: string;
+    templateCode: string;
+    inspectionId: string;
+    inspector?: string;
+  }): Promise<void> {
+    const codigo = normalizarCodigoEquipo(params.codigo ?? '');
+    if (!codigo) return;
+    const [propia, previa] = await Promise.all([
+      this.templateHerraEquiposService.reglaPropia(params.templateCode),
+      this.templateHerraEquiposService.reglaQueExige(params.templateCode),
+    ]);
 
-    const config = this.templateConfigService.getConfig(requestedTemplateCode);
-
-    // ============================================
-    // CASO 1: INSPECCIÓN FRECUENTE (F25)
-    // ============================================
-    if (config.type === 'frecuente') {
-      this.logger.log(
-        `🔄 [FRECUENTE] Procesando form: ${requestedTemplateCode}`,
+    if (propia) {
+      const seguimiento =
+        (await this.trackingModel
+          .findOne({ equipmentId: codigo, templateCode: params.templateCode })
+          .exec()) ??
+        new this.trackingModel({
+          equipmentId: codigo,
+          equipmentName: codigo,
+          equipmentType: 'control-de-usos',
+          templateCode: params.templateCode,
+          status: 'ok',
+        });
+      const { usos, exigeSiguiente } = sumarUso(
+        seguimiento.preUsoCount ?? 0,
+        propia,
       );
-
-      // Buscar tracking del pre-uso relacionado
-      const preUsoTemplateCode = config.linkedFormCode || '3.04.P37.F24';
-
-      const tracking = await this.trackingModel
-        .findOne({
-          equipmentId,
-          templateCode: preUsoTemplateCode,
-        })
-        .exec();
-
-      // Si no existe tracking → REDIRIGIR a pre-uso
-      if (!tracking) {
-        this.logger.warn(
-          `⚠️ ${equipmentId} sin historial → REDIRIGIR a pre-uso`,
-        );
-
-        return {
-          canProceed: true, // ✅ CAMBIAR a true para permitir redirección
-          openForm: preUsoTemplateCode,
-          shouldRedirect: true,
-          message: `El equipo ${equipmentId} no tiene historial de pre-usos. Redirigiendo a inspección pre-uso.`,
-        };
-      }
-
-      // Si NO requiere frecuente → REDIRIGIR a pre-uso
-      if (!tracking.needsFrecuenteInspection) {
-        const remainingUses = Math.max(
-          0,
-          (config.usageInterval || 6) - (tracking.preUsoCount || 0),
-        );
-
-        this.logger.warn(
-          `⚠️ ${equipmentId} solo tiene ${tracking.preUsoCount} pre-usos → REDIRIGIR`,
-        );
-
-        return {
-          canProceed: true, // ✅ CAMBIAR a true para permitir redirección
-          openForm: preUsoTemplateCode,
-          shouldRedirect: true,
-          message: `El equipo ${equipmentId} tiene ${tracking.preUsoCount}/${config.usageInterval || 6} pre-usos (faltan ${remainingUses}). Redirigiendo a inspección pre-uso.`,
-          trackingData: {
-            preUsoCount: tracking.preUsoCount,
-            usageInterval: config.usageInterval || 6,
-            remainingUses,
-          },
-        };
-      }
-
-      // ✅ SÍ requiere frecuente → PERMITIR continuar con F25
-      this.logger.log(`✅ ${equipmentId} requiere frecuente → PERMITIR`);
-
-      return {
-        canProceed: true,
-        openForm: requestedTemplateCode,
-        shouldRedirect: false,
-        message: `El equipo ${equipmentId} ha alcanzado ${tracking.preUsoCount} pre-usos. Puede realizar la inspección frecuente.`,
-        trackingData: {
-          preUsoCount: tracking.preUsoCount,
-          usageInterval: config.usageInterval || 6,
-          lastInspection: tracking.lastInspectionDate,
+      seguimiento.preUsoCount = usos;
+      seguimiento.preUsoInspections = [
+        ...(seguimiento.preUsoInspections ?? []),
+        {
+          inspectionId: params.inspectionId,
+          date: new Date(),
+          inspector: params.inspector || 'Sin nombre',
         },
-      };
+      ];
+      seguimiento.needsFrecuenteInspection = exigeSiguiente;
+      seguimiento.status = exigeSiguiente ? 'requires-frecuente' : 'ok';
+      seguimiento.lastInspectionDate = new Date();
+      await seguimiento.save();
+      this.logger.log(`${codigo}: ${usos}/${propia.usos} usos`);
     }
 
-    // ============================================
-    // CASO 2: PRE-USO CON CONTADOR (F24)
-    // ============================================
-    if (config.type === 'pre-uso-contador') {
-      const tracking = await this.trackingModel
-        .findOne({
-          equipmentId,
-          templateCode: requestedTemplateCode,
-        })
-        .exec();
-
-      // Si no existe tracking → Primera vez → Permitir PRE-USO
-      if (!tracking) {
-        this.logger.log(`✅ Equipo ${equipmentId} nuevo → Permitir pre-uso`);
-
-        return {
-          canProceed: true,
-          openForm: requestedTemplateCode,
-          shouldRedirect: false,
-          message: `Equipo ${equipmentId} será registrado al completar la inspección`,
-          trackingData: {
-            preUsoCount: 0,
-            usageInterval: config.usageInterval || 6,
-            remainingUses: config.usageInterval || 6,
-          },
-        };
-      }
-
-      // Si requiere inspección frecuente → REDIRIGIR a frecuente
-      if (tracking.needsFrecuenteInspection) {
-        const frecuenteFormCode = config.linkedFormCode || '3.04.P37.F25';
-
-        this.logger.warn(
-          `⚠️ ${equipmentId} requiere FRECUENTE → REDIRIGIR a ${frecuenteFormCode}`,
-        );
-
-        return {
-          canProceed: true, // ✅ CAMBIAR a true para permitir redirección
-          openForm: frecuenteFormCode,
-          shouldRedirect: true,
-          message: `El equipo ${equipmentId} ha alcanzado ${tracking.preUsoCount} pre-usos. Debe realizar inspección frecuente.`,
-          trackingData: {
-            preUsoCount: tracking.preUsoCount,
-            usageInterval: config.usageInterval || 6,
-            lastInspection: tracking.lastInspectionDate,
-          },
-        };
-      }
-
-      // Puede hacer pre-uso → Permitir
-      const remainingUses = Math.max(
-        0,
-        (config.usageInterval || 6) - (tracking.preUsoCount || 0),
-      );
-
-      this.logger.log(
-        `✅ ${equipmentId} puede hacer pre-uso (${tracking.preUsoCount}/${config.usageInterval || 6})`,
-      );
-
-      return {
-        canProceed: true,
-        openForm: requestedTemplateCode,
-        shouldRedirect: false,
-        message: `Equipo ${equipmentId}: ${tracking.preUsoCount}/${config.usageInterval || 6} pre-usos realizados. Faltan ${remainingUses} para inspección frecuente.`,
-        trackingData: {
-          preUsoCount: tracking.preUsoCount,
-          usageInterval: config.usageInterval || 6,
-          remainingUses,
-        },
-      };
+    if (previa) {
+      await this.reiniciarUsos(codigo, previa.plantilla);
     }
+  }
 
-    // ============================================
-    // CASO 3: FORMULARIOS SIN TRACKING ESPECIAL
-    // ============================================
-    if (config.type === 'pre-uso' || config.type === 'diaria') {
-      this.logger.log(
-        `✅ Form ${requestedTemplateCode} no requiere verificación especial`,
-      );
+  private async usosDe(codigo: string, templateCode: string): Promise<number> {
+    const seguimiento = await this.trackingModel
+      .findOne({ equipmentId: codigo, templateCode })
+      .select('preUsoCount')
+      .lean<{ preUsoCount?: number }>()
+      .exec();
+    return seguimiento?.preUsoCount ?? 0;
+  }
 
-      return {
-        canProceed: true,
-        openForm: requestedTemplateCode,
-        shouldRedirect: false,
-        message: 'Puede proceder con la inspección',
-      };
-    }
-
-    // ============================================
-    // CASO 4: FORMULARIOS PERIÓDICOS
-    // ============================================
-    this.logger.log(
-      `✅ Form periódico ${requestedTemplateCode} → Permitir directo`,
-    );
-
-    return {
-      canProceed: true,
-      openForm: requestedTemplateCode,
-      shouldRedirect: false,
-      message: 'Puede proceder con la inspección periódica',
-    };
+  private async reiniciarUsos(codigo: string, templateCode: string) {
+    const seguimiento = await this.trackingModel
+      .findOne({ equipmentId: codigo, templateCode })
+      .exec();
+    if (!seguimiento) return null;
+    seguimiento.preUsoCount = 0;
+    seguimiento.preUsoInspections = [];
+    seguimiento.needsFrecuenteInspection = false;
+    seguimiento.status = 'ok';
+    await seguimiento.save();
+    this.logger.log(`🔄 Cuenta de usos de ${codigo} (${templateCode}) en cero`);
+    return seguimiento;
   }
 
   // ============================================
@@ -246,8 +170,7 @@ export class EquipmentTrackingService {
   async registerInspectionWithAutoTracking(
     params: RegisterInspectionParams,
   ): Promise<RegisterInspectionResult> {
-    const { inspectionId, templateCode, verificationData, inspectorName } =
-      params;
+    const { inspectionId, templateCode, verificationData } = params;
 
     const config = this.templateConfigService.getConfig(templateCode);
 
@@ -289,25 +212,11 @@ export class EquipmentTrackingService {
       isNewEquipment = true;
     }
 
-    // Procesar según tipo de frecuencia
-    let needsFrecuente = false;
+    // Procesar según tipo de frecuencia (el control de usos de los tecles va
+    // aparte: `registrarControlDeUsos`).
     let message = '';
 
     switch (config.type) {
-      // Las llaves acotan la declaracion de `result` a este caso; sin ellas
-      // su alcance es todo el switch.
-      case 'pre-uso-contador': {
-        const result = await this.handlePreUsoContador(
-          tracking,
-          inspectionId,
-          inspectorName || 'Sin nombre',
-          config.usageInterval || 6,
-        );
-        needsFrecuente = result.needsFrecuente;
-        message = result.message;
-        break;
-      }
-
       case 'mensual':
       case 'semanal':
       case 'quincenal':
@@ -317,6 +226,7 @@ export class EquipmentTrackingService {
           tracking,
           inspectionId,
           config.intervalDays || 30,
+          params.proximaInspeccion,
         );
         break;
 
@@ -335,14 +245,14 @@ export class EquipmentTrackingService {
       success: true,
       tracking,
       isNewEquipment,
-      needsFrecuenteInspection: needsFrecuente,
+      needsFrecuenteInspection: false,
       message,
     };
   }
 
   // ============================================
-  // 🆕 FRECUENCIA CONFIGURABLE DESDE EL TEMPLATE (independiente de
-  // TemplateConfigService/tecles — no toca la lógica de pre-uso/frecuente)
+  // FRECUENCIA CONFIGURABLE DESDE EL TEMPLATE (por días; independiente de
+  // TemplateConfigService y del control de usos)
   // ============================================
 
   /**
@@ -354,9 +264,10 @@ export class EquipmentTrackingService {
   async registrarProximaInspeccionPorFrecuencia(params: {
     equipmentId: string;
     templateCode: string;
-    frecuenciaDias: number;
+    /** Desde cuándo se puede volver a inspeccionar (`frecuencia.util.ts`). */
+    proximaInspeccion: Date | null;
   }): Promise<void> {
-    const { equipmentId, templateCode, frecuenciaDias } = params;
+    const { equipmentId, templateCode, proximaInspeccion } = params;
 
     let tracking = await this.trackingModel
       .findOne({ equipmentId, templateCode })
@@ -375,11 +286,7 @@ export class EquipmentTrackingService {
     tracking.lastInspectionDate = new Date();
     tracking.status = 'ok';
 
-    if (frecuenciaDias > 0) {
-      const nextDue = new Date();
-      nextDue.setDate(nextDue.getDate() + frecuenciaDias);
-      tracking.nextDueDate = nextDue;
-    }
+    if (proximaInspeccion) tracking.nextDueDate = proximaInspeccion;
 
     await tracking.save();
 
@@ -458,32 +365,16 @@ export class EquipmentTrackingService {
   // ✅ RESETEAR CONTADOR (después de frecuente)
   // ============================================
 
-  async resetPreUsoCounter(
-    equipmentId: string,
-    templateCode: string,
-  ): Promise<any> {
-    const tracking = await this.trackingModel.findOne({
-      equipmentId,
-      templateCode,
-    });
-
-    if (!tracking) {
-      throw new NotFoundException(`Tracking no encontrado para ${equipmentId}`);
+  async resetPreUsoCounter(equipmentId: string, templateCode: string) {
+    const codigo = normalizarCodigoEquipo(equipmentId);
+    const seguimiento = await this.reiniciarUsos(codigo, templateCode);
+    if (!seguimiento) {
+      throw new NotFoundException(`Tracking no encontrado para ${codigo}`);
     }
-
-    tracking.preUsoCount = 0;
-    tracking.preUsoInspections = [];
-    tracking.needsFrecuenteInspection = false;
-    tracking.status = 'ok';
-
-    await tracking.save();
-
-    this.logger.log(`🔄 Contador de ${equipmentId} reseteado a 0`);
-
     return {
       success: true,
-      message: `Contador reseteado para ${equipmentId}`,
-      tracking,
+      message: `Contador reseteado para ${codigo}`,
+      tracking: seguimiento,
     };
   }
 
@@ -491,52 +382,19 @@ export class EquipmentTrackingService {
   // MÉTODOS INTERNOS
   // ============================================
 
-  private async handlePreUsoContador(
-    tracking: EquipmentInspectionTrackingDocument,
-    inspectionId: string,
-    inspectorName: string,
-    usageInterval: number,
-  ): Promise<{ needsFrecuente: boolean; message: string }> {
-    if (!tracking.preUsoInspections) {
-      tracking.preUsoInspections = [];
-      tracking.preUsoCount = 0;
-    }
-
-    tracking.preUsoInspections.push({
-      inspectionId,
-      date: new Date(),
-      inspector: inspectorName,
-    });
-
-    tracking.preUsoCount = (tracking.preUsoCount || 0) + 1;
-    tracking.lastInspectionDate = new Date();
-
-    if (tracking.preUsoCount >= usageInterval) {
-      tracking.needsFrecuenteInspection = true;
-      tracking.status = 'requires-frecuente';
-
-      return {
-        needsFrecuente: true,
-        message: `⚠️ ${tracking.equipmentId} requiere inspección FRECUENTE (${tracking.preUsoCount}/${usageInterval})`,
-      };
-    }
-
-    tracking.needsFrecuenteInspection = false;
-    tracking.status = 'ok';
-
-    return {
-      needsFrecuente: false,
-      message: `${tracking.equipmentId}: ${tracking.preUsoCount}/${usageInterval} pre-usos`,
-    };
-  }
-
   private async handlePeriodic(
     tracking: EquipmentInspectionTrackingDocument,
     inspectionId: string,
     intervalDays: number,
+    proximaInspeccion?: Date | null,
   ): Promise<string> {
     tracking.lastInspectionDate = new Date();
     tracking.status = 'ok';
+
+    if (proximaInspeccion) {
+      tracking.nextDueDate = proximaInspeccion;
+      return `${tracking.equipmentId}: Próxima inspección el ${proximaInspeccion.toISOString()}`;
+    }
 
     tracking.nextDueDate = new Date();
     tracking.nextDueDate.setDate(tracking.nextDueDate.getDate() + intervalDays);

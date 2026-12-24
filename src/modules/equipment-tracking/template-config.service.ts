@@ -5,22 +5,8 @@ import { FrequencyConfig } from './types/inspection-frequency.type';
 @Injectable()
 export class TemplateConfigService {
   private readonly templateConfigs: Record<string, FrequencyConfig> = {
-    // ========== TECLES ==========
-    '3.04.P37.F24': {
-      // Pre-uso tecles
-      type: 'pre-uso-contador',
-      usageInterval: 6,
-      linkedFormCode: '3.04.P37.F25', // Inspección frecuente
-      equipmentFieldName: 'TAG',
-    },
-    '3.04.P37.F25': {
-      // Inspección frecuente tecles
-      type: 'frecuente',
-      equipmentFieldName: 'TAG',
-      requiresTagVerification: true, // ✅ SÍ necesita verificación
-      canOpenDirectly: true, // ✅ SÍ se puede abrir directamente
-      linkedFormCode: '3.04.P37.F24', // ✅ Para redireccionar al pre-uso si es necesario
-    },
+    // Los tecles (pre-uso F24 → frecuente F25) ya no van aquí: su regla es
+    // el control de usos de la plantilla, que se configura en el constructor.
 
     // ========== EQUIPOS PERIÓDICOS ==========
     '1.02.P06.F39': {
@@ -129,11 +115,6 @@ export class TemplateConfigService {
     return this.templateConfigs;
   }
 
-  isPreUsoContador(templateCode: string): boolean {
-    const config = this.getConfig(templateCode);
-    return config.type === 'pre-uso-contador';
-  }
-
   requiresTracking(templateCode: string): boolean {
     const config = this.getConfig(templateCode);
     return config.type !== 'pre-uso'; // Todos excepto pre-uso simple
@@ -141,25 +122,5 @@ export class TemplateConfigService {
 
   getEquipmentFieldName(templateCode: string): string {
     return this.getConfig(templateCode).equipmentFieldName;
-  }
-
-  canOpenDirectly(templateCode: string): boolean {
-    const config = this.getConfig(templateCode);
-    return config.canOpenDirectly !== false; // Por defecto true, excepto para frecuente
-  }
-
-  isFrecuenteForm(templateCode: string): boolean {
-    const config = this.getConfig(templateCode);
-    return config.type === 'frecuente';
-  }
-
-  getPreUsoFormCode(frecuenteFormCode: string): string | null {
-    // Buscar qué pre-uso está linked a este frecuente
-    for (const [code, config] of Object.entries(this.templateConfigs)) {
-      if (config.linkedFormCode === frecuenteFormCode) {
-        return code;
-      }
-    }
-    return null;
   }
 }

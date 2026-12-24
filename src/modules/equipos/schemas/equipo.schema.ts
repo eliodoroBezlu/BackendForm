@@ -2,6 +2,10 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, Types } from 'mongoose';
 import * as mongoose from 'mongoose';
 import { bajaLogica } from '../../../common/baja-logica/baja-logica.plugin';
+import {
+  FRECUENCIAS_DE_INSPECCION,
+  type FrecuenciaDeEquipo,
+} from '../domain/estado-equipo';
 
 /**
  * A qué nivel de la organización pertenece un equipo.
@@ -44,6 +48,28 @@ export class FotoEquipo {
 }
 
 export const FotoEquipoSchema = SchemaFactory.createForClass(FotoEquipo);
+
+/**
+ * Una persona a cargo del equipo. Ver `domain/responsables.ts`.
+ *
+ * `trabajador_id` es el vínculo al padrón; `nombre` es la copia del momento,
+ * y lo único que hay cuando no es una persona del padrón («GEO AGUAS»).
+ */
+@Schema({ _id: false })
+export class ResponsableEquipo {
+  @Prop({
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Trabajador',
+    index: true,
+  })
+  trabajador_id?: Types.ObjectId;
+
+  @Prop({ type: String, required: true })
+  nombre: string;
+}
+
+export const ResponsableEquipoSchema =
+  SchemaFactory.createForClass(ResponsableEquipo);
 
 @Schema({ timestamps: true, collection: 'equipos' })
 export class Equipo extends Document {
@@ -117,6 +143,26 @@ export class Equipo extends Document {
   @Prop({ type: String })
   estado?: string;
 
+  /**
+   * Cada cuánto se inspecciona: `cotidiano` (cada mes) o `parada-de-planta`
+   * (solo en los meses de parada). Se pregunta una sola vez, al inspeccionarla;
+   * vacío es «sin definir». No es `frecuencia_uso`, que es texto libre del Excel.
+   */
+  @Prop({ type: String, enum: FRECUENCIAS_DE_INSPECCION })
+  frecuencia_inspeccion?: FrecuenciaDeEquipo;
+
+  /** Quién respondió la frecuencia. */
+  @Prop({ type: String })
+  frecuencia_definida_por?: string;
+
+  /**
+   * La inspección que lo dejó Inoperativo (control inteligente). Se vacía al
+   * cambiar el estado a mano; sirve para deshacer el cambio si se corrige la
+   * respuesta en esa misma inspección.
+   */
+  @Prop({ type: mongoose.Schema.Types.ObjectId })
+  inoperativo_por_inspeccion?: Types.ObjectId | null;
+
   @Prop({ type: String })
   observaciones?: string;
 
@@ -167,9 +213,13 @@ export class Equipo extends Document {
   @Prop({ type: String })
   subarea?: string;
 
-  /** Persona a cargo, cuando el equipo está asignado a alguien. */
-  @Prop({ type: String })
-  responsable?: string;
+  /**
+   * Personas a cargo, cuando el equipo está asignado a alguien: una o varias,
+   * del padrón (con su vínculo) o en texto libre. En el Excel van en una sola
+   * columna separadas por « / » (ver `domain/responsables.ts`).
+   */
+  @Prop({ type: [ResponsableEquipoSchema], default: undefined })
+  responsables?: ResponsableEquipo[];
 
   @Prop({
     type: mongoose.Schema.Types.ObjectId,
@@ -203,6 +253,18 @@ export class Equipo extends Document {
    */
   @Prop({ type: [FotoEquipoSchema], default: [] })
   fotos: FotoEquipo[];
+
+  /**
+   * Quién lo cargó y quién lo cambió por última vez (usuario), con las fechas
+   * de `timestamps`. Ahora que el inventario se mantiene en pantalla y no en
+   * un Excel, es lo que permite saber de dónde salió un dato. El importador
+   * deja «importación Excel».
+   */
+  @Prop({ type: String })
+  creadoPor?: string;
+
+  @Prop({ type: String })
+  actualizadoPor?: string;
 }
 
 export type EquipoDocument = Equipo & Document;

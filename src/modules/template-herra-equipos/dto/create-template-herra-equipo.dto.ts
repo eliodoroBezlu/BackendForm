@@ -4,12 +4,33 @@ import {
   IsBoolean,
   IsDefined,
   IsEnum,
+  IsInt,
   IsMongoId,
   IsNumber,
   IsOptional,
   IsString,
+  Max,
+  Min,
+  Validate,
   ValidateNested,
+  ValidatorConstraint,
+  ValidatorConstraintInterface,
 } from 'class-validator';
+import { esDatoEquipoValido } from '../domain/dato-equipo';
+import { USOS_MAXIMOS } from '../domain/control-de-usos';
+
+@ValidatorConstraint({ name: 'datoEquipo', async: false })
+export class DatoEquipoValido implements ValidatorConstraintInterface {
+  validate(valor: unknown): boolean {
+    return (
+      typeof valor === 'string' && (valor === '' || esDatoEquipoValido(valor))
+    );
+  }
+
+  defaultMessage(): string {
+    return 'datoEquipo no es un dato del equipo válido (codigo, marca, responsables, espec:<clave>…)';
+  }
+}
 
 export class CreateResponseOptionDto {
   @IsOptional()
@@ -176,6 +197,16 @@ export class CreateVerificationFieldDto {
   @IsOptional()
   @IsBoolean()
   obligatorio?: boolean;
+
+  /**
+   * De qué dato del equipo elegido se llena el campo: `marca`, `responsables`,
+   * `espec:<clave>`… Ver `domain/dato-equipo.ts`. Vacío: el formulario usa la
+   * heurística por etiqueta de siempre.
+   */
+  @IsOptional()
+  @IsString()
+  @Validate(DatoEquipoValido)
+  datoEquipo?: string;
 }
 
 export class CreateFrecuenciaInspeccionDto {
@@ -197,6 +228,20 @@ export class CreateFrecuenciaInspeccionDto {
   @IsOptional()
   @IsBoolean()
   activa?: boolean;
+}
+
+/** Ver `domain/control-de-usos.ts`. */
+export class CreateControlDeUsosDto {
+  @IsBoolean()
+  activo: boolean;
+
+  @IsInt()
+  @Min(1)
+  @Max(USOS_MAXIMOS)
+  usos: number;
+
+  @IsString()
+  plantillaSiguiente: string;
 }
 
 export class CreateTemplateHerraEquipoDto {
@@ -236,8 +281,23 @@ export class CreateTemplateHerraEquipoDto {
   @IsString()
   campoCodigoEquipo?: string;
 
+  /**
+   * Los tipos de equipo del catálogo (claves) que ofrece el selector de la
+   * plantilla. Reemplaza al mapa fijo del frontend (`TEMPLATE_EQUIPMENT_MAP`).
+   */
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  tiposEquipo?: string[];
+
   @IsOptional()
   @ValidateNested()
   @Type(() => CreateFrecuenciaInspeccionDto)
   frecuencia?: CreateFrecuenciaInspeccionDto;
+
+  /** Cada N inspecciones, exigir otra plantilla (ver `domain/control-de-usos.ts`). */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CreateControlDeUsosDto)
+  controlDeUsos?: CreateControlDeUsosDto;
 }

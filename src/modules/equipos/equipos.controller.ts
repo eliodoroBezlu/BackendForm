@@ -7,6 +7,7 @@ import {
   Param,
   Delete,
   Res,
+  Query,
   UseGuards,
   HttpCode,
   HttpStatus,
@@ -46,8 +47,11 @@ export class EquiposController {
   @Post()
   @Roles(Role.ADMIN)
   @Permissions(Permission.MANAGE_SETTINGS)
-  create(@Body() createDto: CreateEquipoDto) {
-    return this.equiposService.create(createDto);
+  create(
+    @Body() createDto: CreateEquipoDto,
+    @CurrentUser('username') usuario?: string,
+  ) {
+    return this.equiposService.create(createDto, usuario);
   }
 
   @Get()
@@ -77,8 +81,12 @@ export class EquiposController {
   @Patch(':id')
   @Roles(Role.ADMIN)
   @Permissions(Permission.MANAGE_SETTINGS)
-  update(@Param('id') id: string, @Body() updateDto: UpdateEquipoDto) {
-    return this.equiposService.update(id, updateDto);
+  update(
+    @Param('id') id: string,
+    @Body() updateDto: UpdateEquipoDto,
+    @CurrentUser('username') usuario?: string,
+  ) {
+    return this.equiposService.update(id, updateDto, usuario);
   }
 
   @Delete(':id')
@@ -93,15 +101,24 @@ export class EquiposController {
   @Roles(Role.ADMIN)
   @Permissions(Permission.MANAGE_SETTINGS)
   @UseInterceptors(FileInterceptor('file'))
-  async migrarExcel(@UploadedFile() file?: Express.Multer.File) {
+  async migrarExcel(
+    @UploadedFile() file?: Express.Multer.File,
+    @Query('simular') simular?: string,
+    @CurrentUser('username') usuario?: string,
+  ) {
+    // `?simular=true` es la vista previa: dice qué crearía, qué cambiaría y
+    // qué pisaría, sin escribir nada. Al aplicar, antes se respalda el
+    // inventario (ver `RespaldoInventarioService`).
+    const opciones = { simular: simular === 'true', usuario };
     if (file) {
       // Si suben un archivo por HTTP, procesar el buffer
       return await this.migracionService.ejecutarMigracionDesdeBuffer(
         file.buffer,
+        opciones,
       );
     } else {
       // De lo contrario, procesar el archivo local del servidor en src/templates/Inventario.xlsx
-      return await this.migracionService.ejecutarMigracionDesdePath();
+      return await this.migracionService.ejecutarMigracionDesdePath(opciones);
     }
   }
 

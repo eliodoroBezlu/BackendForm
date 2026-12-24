@@ -22,18 +22,20 @@ export class EquipmentTrackingController {
   ) {}
 
   /**
-   * 🔥 ÚNICO ENDPOINT NECESARIO: Verificar TAG
-   * GET /equipment-tracking/check-status?equipmentId=TECLE-001&templateCode=3.04.P37.F24
+   * Qué plantilla le toca al equipo según el control de usos (la regla de la
+   * plantilla, configurada en el constructor). Una plantilla que no
+   * participa devuelve `aplica: false`.
+   * GET /equipment-tracking/control-de-usos?codigo=210HS01&templateCode=3.04.P37.F24
    */
-  @Get('check-status')
+  @Get('control-de-usos')
   @HttpCode(HttpStatus.OK)
-  checkEquipmentStatus(
-    @Query('equipmentId') equipmentId: string,
+  verificarControlDeUsos(
+    @Query('codigo') codigo: string,
     @Query('templateCode') templateCode: string,
   ) {
-    return this.equipmentTrackingService.checkEquipmentStatus({
-      equipmentId,
-      requestedTemplateCode: templateCode,
+    return this.equipmentTrackingService.verificarControlDeUsos({
+      codigo,
+      templateCode,
     });
   }
 

@@ -242,20 +242,22 @@ export class MonitoreoCatalogosService {
     }
     if (!ficha) return;
     const retirados = new Set<string>(ESPECIFICACIONES_RETIRADAS);
+    // Los retirados no se mandan: el catálogo los deja obsoletos (los valores
+    // ya cargados se conservan). Si ya lo están, no hay nada que hacer.
+    const porRetirar = (ficha.campos ?? []).filter(
+      (c) => retirados.has(c.name) && !c.obsoleto,
+    );
     const actuales = (ficha.campos ?? []).filter((c) => !retirados.has(c.name));
     const faltan = CAMPOS_FICHA_BOMBA.filter(
       (c) => !actuales.some((a) => a.name === c.name),
     );
-    if (
-      faltan.length === 0 &&
-      actuales.length === (ficha.campos ?? []).length
-    ) {
-      return;
-    }
+    if (faltan.length === 0 && porRetirar.length === 0) return;
     await this.configFormularios.update(TIPO_EQUIPO_BOMBA, {
       tipo_equipo: TIPO_EQUIPO_BOMBA,
+      nombre: ficha.nombre,
+      descripcion: ficha.descripcion,
       campos: [...faltan, ...actuales],
-    } as never);
+    });
   }
 
   private async siguienteOrden(tipo: TipoCatalogoMonitoreo): Promise<number> {

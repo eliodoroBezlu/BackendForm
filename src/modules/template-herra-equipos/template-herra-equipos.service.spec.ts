@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
 import { TemplateHerraEquiposService } from './template-herra-equipos.service';
+import { ConfigFormularioService } from '../config-formulario/config-formulario.service';
 import { TemplateHerraEquipos } from './schemas/template-herra-equipo.schema';
 import { Role } from '../auth/enums/role.enum';
 import { InspectionHerraEquipos } from '../inspection-herra-equipos/schemas/inspection-herra-equipos.schema';
@@ -38,6 +39,10 @@ describe('TemplateHerraEquiposService · visibilidad por rol', () => {
         {
           provide: getModelToken(InspectionHerraEquipos.name),
           useValue: { countDocuments: jest.fn(() => cadena(0)) },
+        },
+        {
+          provide: ConfigFormularioService,
+          useValue: { findAll: jest.fn().mockResolvedValue([]) },
         },
       ],
     }).compile();

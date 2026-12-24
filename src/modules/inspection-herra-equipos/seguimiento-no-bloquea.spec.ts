@@ -7,6 +7,9 @@ import { EquipmentTrackingService } from '../equipment-tracking/equipment-tracki
 import { TemplateConfigService } from '../equipment-tracking/template-config.service';
 import { TemplateHerraEquiposService } from '../template-herra-equipos/template-herra-equipos.service';
 import { InspectionStatus } from './types/IProps';
+import { Equipo } from '../equipos/schemas/equipo.schema';
+import { ControlInteligenteService } from './control-inteligente.service';
+import { ParadasPlantaService } from '../paradas-planta/paradas-planta.service';
 
 /**
  * Guardar una inspección y anotar su seguimiento son dos cosas, y solo una es
@@ -56,6 +59,19 @@ describe('Crear inspección · el seguimiento no puede tumbar el guardado', () =
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         InspectionsHerraEquiposService,
+        {
+          provide: ControlInteligenteService,
+          useValue: { evaluar: jest.fn((i: unknown) => Promise.resolve(i)) },
+        },
+        {
+          provide: ParadasPlantaService,
+          useValue: { esMesDeParada: jest.fn().mockResolvedValue(false) },
+        },
+        {
+          // El equipo elegido completa código y RFID; aquí no se elige ninguno.
+          provide: getModelToken(Equipo.name),
+          useValue: { findById: jest.fn() },
+        },
         {
           provide: getModelToken(InspectionHerraEquipos.name),
           useValue: ModeloFalso,

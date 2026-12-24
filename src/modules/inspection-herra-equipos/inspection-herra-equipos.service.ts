@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import {
   InspectionHerraEquipos,
   InspectionHerraEquiposDocument,
@@ -22,8 +22,13 @@ import { TemplateConfigService } from '../equipment-tracking/template-config.ser
 import { TemplateHerraEquiposService } from '../template-herra-equipos/template-herra-equipos.service';
 import { Role, ROLES_VISIBILIDAD_TOTAL } from '../auth/enums/role.enum';
 import { TemplateHerraEquipos } from '../template-herra-equipos/schemas/template-herra-equipo.schema';
-import { diasPorFrecuencia } from '../template-herra-equipos/domain/frecuencia.util';
+import { proximaInspeccion } from '../template-herra-equipos/domain/frecuencia.util';
 import { InspectionStatus } from './types/IProps';
+import { Equipo } from '../equipos/schemas/equipo.schema';
+import { claseDeEstado, seInspecciona } from '../equipos/domain/estado-equipo';
+import { ParadasPlantaService } from '../paradas-planta/paradas-planta.service';
+import { areaDeVerificacion } from './domain/area-de-verificacion';
+import { ControlInteligenteService } from './control-inteligente.service';
 
 /**
  * Lo que un **listado** no enseña y sin embargo era casi todo su peso.
@@ -76,7 +81,52 @@ export class InspectionsHerraEquiposService {
     private equipmentTrackingService: EquipmentTrackingService,
     private templateConfigService: TemplateConfigService,
     private templateHerraEquiposService: TemplateHerraEquiposService,
+    @InjectModel(Equipo.name)
+    private readonly equipoModel: Model<Equipo>,
+    private readonly paradasPlanta: ParadasPlantaService,
+    private readonly controlInteligente: ControlInteligenteService,
   ) {}
+
+  /**
+   * Código y RFID del equipo elegido, sacados del inventario: más confiable
+   * que buscar el campo de código en la cabecera (que solo funcionaba con
+   * `campoCodigoEquipo` configurado). `{}` si no se eligió un equipo o ya no
+   * existe: la inspección se guarda igual.
+   */
+  private async identidadDelEquipo(
+    equipoId?: string,
+    { exigirOperativo = false } = {},
+  ): Promise<{ codigoEquipo?: string; rfidEquipo?: string }> {
+    if (!equipoId || !Types.ObjectId.isValid(equipoId)) return {};
+    const equipo = await this.equipoModel
+      .findById(equipoId)
+      .select('codigo rfid estado')
+      .lean<{ codigo?: string; rfid?: string; estado?: string }>()
+      .exec();
+    if (!equipo) return {};
+    // Solo se inspecciona un equipo operativo (un tecle sin certificación
+    // vigente está «Inoperativo»), o uno de «Parada de planta» en un mes de
+    // parada. Sin estado cuenta como operativo, como en todo el inventario
+    // (`equipos/domain/estado-equipo.ts`). Se exige al crear; editar una
+    // inspección que ya existe no se traba porque el equipo haya cambiado.
+    if (exigirOperativo) {
+      const clase = claseDeEstado(equipo.estado);
+      const esParada =
+        clase === 'parada-de-planta' &&
+        (await this.paradasPlanta.esMesDeParada());
+      if (!seInspecciona(equipo.estado, esParada)) {
+        throw new BadRequestException(
+          clase === 'parada-de-planta'
+            ? `El equipo ${equipo.codigo ?? ''} es de parada de planta: solo se inspecciona en un mes de parada`
+            : `El equipo ${equipo.codigo ?? ''} está «${equipo.estado?.trim()}»: solo se inspeccionan equipos operativos`,
+        );
+      }
+    }
+    return {
+      codigoEquipo: equipo.codigo || undefined,
+      rfidEquipo: equipo.rfid || undefined,
+    };
+  }
 
   /**
    * Carga el template por código sin bloquear la creación/aprobación de la
@@ -94,8 +144,8 @@ export class InspectionsHerraEquiposService {
   }
 
   /**
-   * Registra el tracking de frecuencia configurable (independiente de la
-   * lógica hardcodeada de tecles en TemplateConfigService) cuando el
+   * Registra el tracking de frecuencia configurable (por periodo o días; independiente
+   * de TemplateConfigService y del control de usos) cuando el
    * template tiene `frecuencia.activa` y `campoCodigoEquipo` configurados.
    */
   private async trackearFrecuenciaSiCorresponde(
@@ -115,9 +165,65 @@ export class InspectionsHerraEquiposService {
       {
         equipmentId: codigoEquipo,
         templateCode,
-        frecuenciaDias: diasPorFrecuencia(template.frecuencia),
+        proximaInspeccion: proximaInspeccion(template.frecuencia),
       },
     );
+  }
+
+  /** Cuándo vuelve a tocar, si la plantilla tiene su frecuencia activa. */
+  private proximaSegunPlantilla(
+    template: TemplateHerraEquipos | null,
+  ): Date | null {
+    return template?.frecuencia?.activa
+      ? proximaInspeccion(template.frecuencia)
+      : null;
+  }
+
+  /**
+   * El control de usos (los 6 pre-usos del tecle y luego la frecuente) cuenta
+   * la inspección cuando queda **terminada**: completada sin aprobación, o
+   * aprobada. Un borrador o una pendiente de aprobación todavía no cuentan.
+   *
+   * Contabilidad secundaria, como el resto del seguimiento: si falla queda en
+   * el log y la inspección sigue guardada.
+   */
+  private async anotarControlDeUsos(
+    inspection: Pick<
+      InspectionHerraEquiposDocument,
+      '_id' | 'status' | 'templateCode' | 'verification' | 'submittedBy'
+    > & { codigoEquipo?: string },
+    template?: TemplateHerraEquipos | null,
+  ): Promise<void> {
+    const terminada =
+      inspection.status === InspectionStatus.COMPLETED ||
+      inspection.status === InspectionStatus.APPROVED;
+    if (!terminada) return;
+    try {
+      const plantilla =
+        template ??
+        (await this.intentarObtenerTemplate(inspection.templateCode));
+      const campoCodigo = plantilla?.verificationFields?.find(
+        (f) => f.datoEquipo === 'codigo',
+      )?.label;
+      const codigo =
+        inspection.codigoEquipo ||
+        (campoCodigo
+          ? this.extractEquipmentId(inspection.verification, campoCodigo)
+          : null) ||
+        this.extractEquipmentId(inspection.verification, 'TAG') ||
+        undefined;
+      await this.equipmentTrackingService.registrarControlDeUsos({
+        codigo,
+        templateCode: inspection.templateCode,
+        inspectionId: String(inspection._id),
+        inspector: inspection.submittedBy,
+      });
+    } catch (error) {
+      const motivo = error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        `⚠️ Inspección ${String(inspection._id)}: no se pudo anotar el control de usos: ${motivo}`,
+      );
+    }
   }
 
   // ============================================
@@ -134,6 +240,10 @@ export class InspectionsHerraEquiposService {
         createDto.templateCode,
       );
 
+      const delEquipo = await this.identidadDelEquipo(createDto.equipo_id, {
+        exigirOperativo: true,
+      });
+
       // ✅ Guardar inspección
       const inspection = new this.inspectionModel({
         ...createDto,
@@ -147,10 +257,15 @@ export class InspectionsHerraEquiposService {
               template.campoCodigoEquipo,
             ) ?? undefined)
           : undefined,
+        // Con un equipo elegido, su código y su RFID mandan.
+        ...delEquipo,
       });
 
-      const saved = await inspection.save();
-      this.logger.log(`✅ Inspección guardada con ID: ${saved._id}`);
+      const guardada = await inspection.save();
+      this.logger.log(`✅ Inspección guardada con ID: ${guardada._id}`);
+      const saved = await this.controlInteligente.evaluar(guardada);
+
+      await this.anotarControlDeUsos(saved, template);
 
       // Si requiere aprobación, no hacer tracking todavía
       if (
@@ -176,8 +291,8 @@ export class InspectionsHerraEquiposService {
       // el trabajo de quien inspecciona para no perder una fecha de
       // seguimiento es exactamente el intercambio equivocado.
       try {
-        // 🆕 Frecuencia configurable desde el template — independiente de la
-        // config hardcodeada de tecles, corre siempre que aplique.
+        // Frecuencia configurable desde el template (por días): corre
+        // siempre que aplique.
         await this.trackearFrecuenciaSiCorresponde(
           template,
           createDto.templateCode,
@@ -197,25 +312,11 @@ export class InspectionsHerraEquiposService {
               templateCode: createDto.templateCode,
               verificationData: createDto.verification,
               inspectorName: createDto.submittedBy,
+              proximaInspeccion: this.proximaSegunPlantilla(template),
             },
           );
 
         this.logger.log(`✅ Tracking registrado: ${trackingResult.message}`);
-
-        if (config.type === 'frecuente' && config.linkedFormCode) {
-          const equipmentId = this.extractEquipmentId(
-            createDto.verification,
-            config.equipmentFieldName,
-          );
-
-          if (equipmentId) {
-            await this.equipmentTrackingService.resetPreUsoCounter(
-              equipmentId,
-              config.linkedFormCode,
-            );
-            this.logger.log(`🔄 Contador reseteado para ${equipmentId}`);
-          }
-        }
 
         return {
           inspection: saved,
@@ -302,6 +403,7 @@ export class InspectionsHerraEquiposService {
   private async registrarSeguimientoTrasAprobar(
     inspection: InspectionHerraEquiposDocument,
   ): Promise<void> {
+    await this.anotarControlDeUsos(inspection);
     try {
       const config = this.templateConfigService.getConfig(
         inspection.templateCode,
@@ -322,6 +424,7 @@ export class InspectionsHerraEquiposService {
           templateCode: inspection.templateCode,
           verificationData: inspection.verification,
           inspectorName: inspection.submittedBy,
+          proximaInspeccion: this.proximaSegunPlantilla(template),
         });
         this.logger.log(`✅ Tracking registrado después de aprobación`);
       }
@@ -447,44 +550,7 @@ export class InspectionsHerraEquiposService {
   private extractAreaFromVerification(
     verification: Record<string, string | number>,
   ): string | undefined {
-    const normalize = (s: string) =>
-      s
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase()
-        .trim();
-
-    const esDePersona = (clave: string) =>
-      /supervisor|responsable|inspector|persona|trabajador|jefe|firma/.test(
-        clave,
-      );
-
-    const claves = Object.keys(verification ?? {}).filter(
-      (k) => !esDePersona(normalize(k)),
-    );
-
-    /** Primera clave que cumple y **tiene valor**; vacío no cuenta. */
-    const primeraConValor = (
-      cumple: (claveNormalizada: string) => boolean,
-    ): string | undefined => {
-      for (const clave of claves) {
-        if (!cumple(normalize(clave))) continue;
-        const valor = verification[clave];
-        const texto =
-          valor === null || valor === undefined ? '' : String(valor).trim();
-        if (texto) return texto;
-      }
-      return undefined;
-    };
-
-    // El orden importa: `2.03.P10.F05` tiene AREA y UBICACIÓN a la vez. Un
-    // área es dónde trabaja la cuadrilla; una ubicación puede ser «Caja
-    // soldadura 320», un sitio dentro del área. Gana la primera.
-    return (
-      primeraConValor((k) => k === 'area' || k === 'area/seccion') ??
-      primeraConValor((k) => k.includes('area') || k.includes('seccion')) ??
-      primeraConValor((k) => k.includes('ubicac'))
-    );
+    return areaDeVerificacion(verification);
   }
 
   /** Escapa caracteres especiales para usar en RegExp de MongoDB */
@@ -691,6 +757,7 @@ export class InspectionsHerraEquiposService {
     const destino = updateDto.status;
     const decisionEntrante = updateDto.approval?.status;
     let resolucion: 'approved' | 'rejected' | null = null;
+    let estadoAnterior: string | undefined;
 
     if (destino || decisionEntrante) {
       const actual = await this.inspectionModel
@@ -703,6 +770,7 @@ export class InspectionsHerraEquiposService {
         throw new NotFoundException(`Inspección ${id} no encontrada`);
       }
       const estadoActual = actual.status;
+      estadoAnterior = estadoActual;
 
       if (
         destino &&
@@ -768,10 +836,15 @@ export class InspectionsHerraEquiposService {
       }
     }
 
+    // Si en la edición se eligió otro equipo, su código y RFID lo acompañan.
+    const delEquipo = updateDto.equipo_id
+      ? await this.identidadDelEquipo(updateDto.equipo_id)
+      : {};
+
     const inspection = await this.inspectionModel
       .findByIdAndUpdate(
         id,
-        { $set: updateDto },
+        { $set: { ...updateDto, ...delEquipo } },
         { new: true, runValidators: true },
       )
       .exec();
@@ -787,8 +860,21 @@ export class InspectionsHerraEquiposService {
     }
     if (resolucion === 'approved') {
       await this.registrarSeguimientoTrasAprobar(inspection);
+    } else if (
+      destino === InspectionStatus.COMPLETED &&
+      estadoAnterior !== InspectionStatus.COMPLETED
+    ) {
+      // Un borrador que se termina sin pasar por aprobación.
+      await this.anotarControlDeUsos(inspection);
     }
 
+    // Al terminarla, y si se corrige una respuesta después. La decisión del
+    // supervisor no la vuelve a evaluar.
+    const seTermina = !!destino && destino !== estadoAnterior;
+    const corrigeRespuestas =
+      !!updateDto.responses && !!inspection.controlInteligente;
+    if (!resolucion && (seTermina || corrigeRespuestas))
+      return this.controlInteligente.evaluar(inspection);
     return inspection;
   }
 

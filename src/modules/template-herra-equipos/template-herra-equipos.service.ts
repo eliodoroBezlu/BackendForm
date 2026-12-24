@@ -1,4 +1,8 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { CreateTemplateHerraEquipoDto } from './dto/create-template-herra-equipo.dto';
 import { UpdateTemplateHerraEquipoDto } from './dto/update-template-herra-equipo.dto';
 import { InjectModel } from '@nestjs/mongoose';
@@ -14,6 +18,12 @@ import {
   VersionadoPlantillas,
 } from '../../common/versionado/versionado-plantillas';
 import { ROLES_VISIBILIDAD_TOTAL } from '../auth/enums/role.enum';
+import { ConfigFormularioService } from '../config-formulario/config-formulario.service';
+import { caracteristicasInexistentes } from './domain/dato-equipo';
+import {
+  ControlDeUsos,
+  problemaDeControlDeUsos,
+} from './domain/control-de-usos';
 import {
   marcarDadoDeBaja,
   marcarRestaurado,
@@ -31,6 +41,7 @@ export class TemplateHerraEquiposService {
     private templateHerraEquiposModel: Model<TemplateHerraEquipos>,
     @InjectModel(InspectionHerraEquipos.name)
     private inspectionModel: Model<InspectionHerraEquipos>,
+    private readonly tiposEquipo: ConfigFormularioService,
   ) {
     this.versionado = new VersionadoPlantillas(
       this.templateHerraEquiposModel as unknown as Model<
@@ -52,6 +63,11 @@ export class TemplateHerraEquiposService {
     usuario?: string,
   ): Promise<TemplateHerraEquipos> {
     await this.versionado.exigirCodigoLibre(createTemplateDto.code);
+    await this.revisarConexionConEquipos(createTemplateDto);
+    await this.revisarControlDeUsos(
+      createTemplateDto.controlDeUsos,
+      createTemplateDto.code,
+    );
     const createdTemplate = new this.templateHerraEquiposModel({
       ...createTemplateDto,
       ...this.versionado.camposDeAlta(createTemplateDto.revision, usuario),
@@ -81,6 +97,98 @@ export class TemplateHerraEquiposService {
         { rolesVisibles: { $in: roles } },
       ],
     };
+  }
+
+  /**
+   * Los tipos de equipo que ofrece la plantilla tienen que estar en el
+   * catálogo, y cada `espec:<clave>` de sus campos tiene que ser una
+   * característica de alguno de ellos: si no, el campo quedaría siempre vacío
+   * sin que nadie se entere.
+   */
+  private async revisarConexionConEquipos(dto: {
+    tiposEquipo?: string[];
+    verificationFields?: { label: string; datoEquipo?: string }[];
+  }): Promise<void> {
+    const tipos = dto.tiposEquipo ?? [];
+    const datos = (dto.verificationFields ?? []).map((f) => f.datoEquipo);
+    if (tipos.length === 0 && !datos.some(Boolean)) return;
+
+    const catalogo = new Map(
+      (await this.tiposEquipo.findAll()).map((t) => [t.tipo_equipo, t]),
+    );
+    const faltan = tipos.filter((t) => !catalogo.has(t));
+    if (faltan.length) {
+      throw new BadRequestException(
+        `Tipos de equipo que no están en el catálogo: ${faltan.join(', ')}.`,
+      );
+    }
+    const claves = new Set(
+      tipos.flatMap((t) => (catalogo.get(t)?.campos ?? []).map((c) => c.name)),
+    );
+    const inexistentes = caracteristicasInexistentes(datos, claves);
+    if (inexistentes.length) {
+      throw new BadRequestException(
+        `Ningún tipo de equipo de la plantilla tiene la característica: ${inexistentes.join(', ')}.`,
+      );
+    }
+  }
+
+  /**
+   * La regla tiene que tener sentido y la plantilla siguiente tiene que
+   * existir: una regla que apunta a un código inexistente dejaría al equipo
+   * pidiendo una inspección que nadie puede llenar.
+   */
+  private async revisarControlDeUsos(
+    control: ControlDeUsos | undefined,
+    codigoPropio: string,
+  ): Promise<void> {
+    const problema = problemaDeControlDeUsos(control, codigoPropio);
+    if (problema) throw new BadRequestException(problema);
+    if (!control?.activo) return;
+    const existe = await this.templateHerraEquiposModel
+      .exists({
+        code: control.plantillaSiguiente.trim(),
+        ...FILTRO_VIGENTE_O_BORRADOR,
+      })
+      .exec();
+    if (!existe) {
+      throw new BadRequestException(
+        `La plantilla siguiente del control de usos (${control.plantillaSiguiente}) no existe.`,
+      );
+    }
+  }
+
+  /**
+   * La regla de la plantilla que cuenta usos y exige `codigo` como siguiente
+   * (la del pre-uso, si `codigo` es la frecuente). Si hubiera más de una, la
+   * primera: dos pre-usos distintos que exigen la misma frecuente no es un
+   * caso que exista hoy.
+   */
+  async reglaQueExige(
+    codigo: string,
+  ): Promise<{ plantilla: string; control: ControlDeUsos } | null> {
+    const previa = await this.templateHerraEquiposModel
+      .findOne({
+        'controlDeUsos.activo': true,
+        'controlDeUsos.plantillaSiguiente': codigo,
+        ...FILTRO_VIGENTE,
+      })
+      .select('code controlDeUsos')
+      .lean<{ code: string; controlDeUsos: ControlDeUsos }>()
+      .exec();
+    return previa
+      ? { plantilla: previa.code, control: previa.controlDeUsos }
+      : null;
+  }
+
+  /** La regla de la plantilla `codigo`, si cuenta usos (y está activa). */
+  async reglaPropia(codigo: string): Promise<ControlDeUsos | null> {
+    const plantilla = await this.templateHerraEquiposModel
+      .findOne({ code: codigo, ...FILTRO_VIGENTE })
+      .select('controlDeUsos')
+      .lean<{ controlDeUsos?: ControlDeUsos }>()
+      .exec();
+    return plantilla?.controlDeUsos?.activo ? plantilla.controlDeUsos : null;
   }
 
   /** Códigos de plantilla visibles para esos roles. */
@@ -158,6 +266,18 @@ export class TemplateHerraEquiposService {
     id: string,
     updateTemplateDto: UpdateTemplateHerraEquipoDto,
   ): Promise<TemplateHerraEquipos> {
+    await this.revisarConexionConEquipos(updateTemplateDto);
+    if (updateTemplateDto.controlDeUsos) {
+      const actual = await this.templateHerraEquiposModel
+        .findById(id)
+        .select('code')
+        .lean<{ code: string }>()
+        .exec();
+      await this.revisarControlDeUsos(
+        updateTemplateDto.controlDeUsos,
+        updateTemplateDto.code ?? actual?.code ?? '',
+      );
+    }
     const cambios = await this.versionado.prepararEdicion(
       id,
       updateTemplateDto,

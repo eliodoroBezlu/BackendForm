@@ -175,6 +175,14 @@ export class VerificationField {
 
   @Prop({ default: true }) // Set to true by default to match frontend behavior
   obligatorio?: boolean;
+
+  /**
+   * De qué dato del equipo elegido se llena: `marca`, `responsables`,
+   * `espec:<clave>`… (ver `domain/dato-equipo.ts`). Sin él, el formulario
+   * adivina por la etiqueta, como antes.
+   */
+  @Prop()
+  datoEquipo?: string;
 }
 
 // ============================================
@@ -217,6 +225,23 @@ export class FrecuenciaInspeccion {
 
 export const FrecuenciaInspeccionSchema =
   SchemaFactory.createForClass(FrecuenciaInspeccion);
+
+/** Ver `domain/control-de-usos.ts`. */
+@Schema({ _id: false })
+export class ControlDeUsosPlantilla {
+  @Prop({ default: false })
+  activo: boolean;
+
+  @Prop({ required: true, min: 1 })
+  usos: number;
+
+  @Prop({ required: true })
+  plantillaSiguiente: string;
+}
+
+export const ControlDeUsosPlantillaSchema = SchemaFactory.createForClass(
+  ControlDeUsosPlantilla,
+);
 
 // ============================================
 // SCHEMA PRINCIPAL - TemplateHerraEquipos
@@ -262,11 +287,27 @@ export class TemplateHerraEquipos {
   @Prop()
   campoCodigoEquipo?: string;
 
+  /**
+   * Tipos de equipo del catálogo (claves de `config_formularios`) que ofrece
+   * el selector de equipos de la plantilla. Vacío: la plantilla no elige
+   * equipos del inventario (o todavía usa el mapa fijo del frontend).
+   */
+  @Prop({ type: [String], default: [] })
+  tiposEquipo: string[];
+
   // Frecuencia de inspección de este tipo de plantilla. Si no está
   // configurada (o `activa: false`), no se restringe la disponibilidad de
   // equipos — comportamiento idéntico al actual (opt-in, retrocompatible).
   @Prop({ type: FrecuenciaInspeccionSchema })
   frecuencia?: FrecuenciaInspeccion;
+
+  /**
+   * «Cada N inspecciones de esta plantilla, el equipo exige la plantilla
+   * siguiente» (los tecles: 6 pre-usos y luego la frecuente). Se configura
+   * en el constructor. Ver `domain/control-de-usos.ts`.
+   */
+  @Prop({ type: ControlDeUsosPlantillaSchema })
+  controlDeUsos?: ControlDeUsosPlantilla;
 
   @Prop()
   createdAt?: Date;

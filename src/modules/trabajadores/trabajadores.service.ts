@@ -245,6 +245,30 @@ export class TrabajadoresService implements OnModuleInit {
     }));
   }
 
+  /**
+   * Lo mínimo para elegir a una persona y vincularla por su `_id`: nombre,
+   * puesto y área para distinguir a dos que se llaman parecido. Solo activos
+   * (la baja lógica los excluye), ordenados por nombre.
+   */
+  async opciones(): Promise<
+    { _id: string; nombre: string; puesto?: string; area?: string }[]
+  > {
+    const trabajadores = await this.trabajadorModel
+      .find()
+      .select('nomina puesto area')
+      .sort({ nomina: 1 })
+      .lean<
+        { _id: unknown; nomina: string; puesto?: string; area?: string }[]
+      >()
+      .exec();
+    return trabajadores.map((t) => ({
+      _id: String(t._id),
+      nombre: t.nomina,
+      puesto: t.puesto,
+      area: t.area,
+    }));
+  }
+
   async findAllNames(): Promise<string[]> {
     const trabajadores = await this.trabajadorModel
       .find()

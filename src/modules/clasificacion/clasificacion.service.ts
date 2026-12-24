@@ -61,13 +61,20 @@ export class ClasificacionService {
     return item;
   }
 
-  async findByNameOrCreate(name: string): Promise<Clasificacion> {
-    const nameClean = name.trim();
-    let item = await this.clasificacionModel
+  /** Por nombre, sin importar mayúsculas; `null` si no existe. No crea nada. */
+  async buscarPorNombre(name: string): Promise<Clasificacion | null> {
+    return this.clasificacionModel
       .findOne({
-        nombre: { $regex: new RegExp(`^${this.escapeRegex(nameClean)}$`, 'i') },
+        nombre: {
+          $regex: new RegExp(`^${this.escapeRegex(name.trim())}$`, 'i'),
+        },
       })
       .exec();
+  }
+
+  async findByNameOrCreate(name: string): Promise<Clasificacion> {
+    const nameClean = name.trim();
+    let item = await this.buscarPorNombre(nameClean);
 
     if (!item) {
       item = new this.clasificacionModel({

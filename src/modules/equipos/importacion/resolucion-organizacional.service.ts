@@ -32,6 +32,7 @@ interface DocConNombre {
 }
 
 interface DocTrabajador {
+  _id: Types.ObjectId;
   nomina: string;
   puesto: string;
   superintendencia: string;
@@ -209,6 +210,33 @@ export class ResolucionOrganizacionalService {
       `Fila de ámbito gerencia con responsable "${responsable ?? '(vacío)'}": ` +
         `hay ${activas.length} gerencias activas y ninguna se deduce del roster.`,
     );
+  }
+
+  /**
+   * La persona del padrón que nombra una celda «Responsable», para vincularla
+   * (`trabajador_id`). Primero el nombre exacto; si no, la misma búsqueda por
+   * palabras que ubica la camioneta de un superintendente. `undefined` si no
+   * está o es ambiguo: el importador lo deja como texto libre.
+   */
+  responsableDelPadron(
+    nombre: string,
+  ): { trabajador_id: Types.ObjectId; nombre: string } | undefined {
+    const buscado = normalizarNombre(nombre ?? '');
+    if (!buscado) return undefined;
+    const exactos = this.trabajadores.filter(
+      (t) => normalizarNombre(t.nomina ?? '') === buscado,
+    );
+    // Por palabras solo con nombre y apellido: una palabra suelta («MOLINOS»,
+    // «TALLER») es un lugar o un grupo, y podría caer en el apellido de alguien.
+    const variasPalabras =
+      buscado.split(/[^A-Z0-9]+/).filter(Boolean).length > 1;
+    const t =
+      exactos.length === 1
+        ? exactos[0]
+        : exactos.length > 1 || !variasPalabras
+          ? undefined
+          : this.buscarTrabajador(nombre);
+    return t ? { trabajador_id: t._id, nombre: t.nomina } : undefined;
   }
 
   // ── Auxiliares ──────────────────────────────────────────────────────────

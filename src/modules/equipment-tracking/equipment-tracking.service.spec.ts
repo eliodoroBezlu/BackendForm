@@ -1,257 +1,259 @@
-import { Test, TestingModule } from '@nestjs/testing';
+import { Test } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
 import { EquipmentTrackingService } from './equipment-tracking.service';
 import { TemplateConfigService } from './template-config.service';
 import { EquipmentInspectionTracking } from './schemas/equipment-tracking.schema';
 import { TemplateHerraEquiposService } from '../template-herra-equipos/template-herra-equipos.service';
 import { EquiposService } from '../equipos/equipos.service';
+import type { ControlDeUsos } from '../template-herra-equipos/domain/control-de-usos';
 
 /**
- * `checkEquipmentStatus` es la puerta de entrada de una inspección: decide si
- * el usuario puede seguir con el formulario que pidió o hay que mandarlo a
- * otro. Es la regla que un tecle no se inspeccione seis veces seguidas sin
- * pasar por la revisión frecuente.
+ * El control de usos: la regla vive en la plantilla (no en el código), y la
+ * cuenta va por equipo, con su código normalizado. Es lo que impide que un
+ * tecle se use más de seis veces sin pasar por la inspección frecuente.
  *
- * Se prueba con el modelo de seguimiento simulado: lo que importa aquí es la
- * decisión, no cómo se guarda.
+ * El modelo de seguimiento está simulado: importa la decisión y la cuenta,
+ * no cómo se guardan.
  */
 
-const PREUSO_TECLE = '3.04.P37.F24';
-const FRECUENTE_TECLE = '3.04.P37.F25';
-const MAN_LIFT = '1.02.P06.F37'; // pre-uso simple, sin seguimiento
-const AMOLADORA = '1.02.P06.F39'; // periodico mensual
+const PREUSO = '3.04.P37.F24';
+const FRECUENTE = '3.04.P37.F25';
+const REGLA: ControlDeUsos = {
+  activo: true,
+  usos: 6,
+  plantillaSiguiente: FRECUENTE,
+};
 
-/** `findOne(...).exec()` devuelve lo que se le indique. */
-const modeloConSeguimiento = (seguimiento: unknown) => ({
-  findOne: jest.fn().mockReturnValue({
-    exec: jest.fn().mockResolvedValue(seguimiento),
-  }),
-  find: jest.fn().mockReturnValue({ exec: jest.fn().mockResolvedValue([]) }),
-  create: jest.fn(),
-  countDocuments: jest.fn().mockResolvedValue(0),
-  aggregate: jest.fn().mockResolvedValue([]),
-});
+interface Seguimiento {
+  equipmentId: string;
+  templateCode: string;
+  preUsoCount?: number;
+  preUsoInspections?: unknown[];
+  needsFrecuenteInspection?: boolean;
+  status?: string;
+  save: jest.Mock;
+}
 
-describe('EquipmentTrackingService · checkEquipmentStatus', () => {
-  const construir = async (seguimiento: unknown) => {
-    const modelo = modeloConSeguimiento(seguimiento);
+/** Un modelo en memoria: `findOne` por (equipmentId, templateCode) y `new`. */
+const modeloEnMemoria = (iniciales: Omit<Seguimiento, 'save'>[] = []) => {
+  const docs: Seguimiento[] = iniciales.map((d) => ({
+    ...d,
+    save: jest.fn(),
+  }));
+  const buscar = (f: { equipmentId: string; templateCode: string }) =>
+    docs.find(
+      (d) =>
+        d.equipmentId === f.equipmentId && d.templateCode === f.templateCode,
+    ) ?? null;
+  const modelo = jest.fn().mockImplementation((datos: Seguimiento) => {
+    const doc: Seguimiento = { ...datos, save: jest.fn() };
+    doc.save.mockImplementation(() => {
+      if (!docs.includes(doc)) docs.push(doc);
+      return Promise.resolve(doc);
+    });
+    return doc;
+  });
+  Object.assign(modelo, {
+    findOne: jest.fn((f: { equipmentId: string; templateCode: string }) => ({
+      exec: () => Promise.resolve(buscar(f)),
+      select: () => ({
+        lean: () => ({ exec: () => Promise.resolve(buscar(f)) }),
+      }),
+    })),
+  });
+  return { modelo, docs };
+};
 
-    const module: TestingModule = await Test.createTestingModule({
-      providers: [
-        EquipmentTrackingService,
-        TemplateConfigService,
-        {
-          provide: getModelToken(EquipmentInspectionTracking.name),
-          useValue: modelo,
-        },
-        // Estos dos solo participan en otros metodos del servicio; para
-        // `checkEquipmentStatus` basta con que existan.
-        {
-          provide: TemplateHerraEquiposService,
-          useValue: { findByCode: jest.fn(), findAll: jest.fn() },
-        },
-        { provide: EquiposService, useValue: { findAll: jest.fn() } },
-      ],
-    }).compile();
-
-    return {
-      servicio: module.get<EquipmentTrackingService>(EquipmentTrackingService),
-      modelo,
-    };
+const construir = async (
+  modelo: unknown,
+  reglas: Record<string, ControlDeUsos>,
+) => {
+  const plantillas = {
+    reglaPropia: jest.fn((c: string) => Promise.resolve(reglas[c] ?? null)),
+    reglaQueExige: jest.fn((c: string) => {
+      const previa = Object.entries(reglas).find(
+        ([, r]) => r.activo && r.plantillaSiguiente === c,
+      );
+      return Promise.resolve(
+        previa ? { plantilla: previa[0], control: previa[1] } : null,
+      );
+    }),
   };
+  const modulo = await Test.createTestingModule({
+    providers: [
+      EquipmentTrackingService,
+      TemplateConfigService,
+      {
+        provide: getModelToken(EquipmentInspectionTracking.name),
+        useValue: modelo,
+      },
+      { provide: TemplateHerraEquiposService, useValue: plantillas },
+      { provide: EquiposService, useValue: { findAll: jest.fn() } },
+    ],
+  }).compile();
+  return modulo.get(EquipmentTrackingService);
+};
 
-  describe('inspeccion frecuente (F25)', () => {
-    it('un equipo sin historial se manda al pre-uso', async () => {
-      const { servicio } = await construir(null);
+describe('EquipmentTrackingService · control de usos', () => {
+  describe('verificarControlDeUsos', () => {
+    it('cuenta por el código normalizado: «210 hs 01» es 210HS01', async () => {
+      const { modelo } = modeloEnMemoria([
+        { equipmentId: '210HS01', templateCode: PREUSO, preUsoCount: 4 },
+      ]);
+      const servicio = await construir(modelo, { [PREUSO]: REGLA });
 
-      const resultado = await servicio.checkEquipmentStatus({
-        equipmentId: 'TAG-001',
-        requestedTemplateCode: FRECUENTE_TECLE,
+      const d = await servicio.verificarControlDeUsos({
+        codigo: '210 hs 01',
+        templateCode: PREUSO,
       });
 
-      expect(resultado.shouldRedirect).toBe(true);
-      expect(resultado.openForm).toBe(PREUSO_TECLE);
+      expect(d).toMatchObject({ aplica: true, redirigir: false, faltan: 2 });
     });
 
-    it('si aun no toca la frecuente, se devuelve al pre-uso con la cuenta', async () => {
-      const { servicio } = await construir({
-        preUsoCount: 2,
-        needsFrecuenteInspection: false,
-      });
+    it('con los usos completos, el pre-uso manda a la frecuente', async () => {
+      const { modelo } = modeloEnMemoria([
+        { equipmentId: '210HS01', templateCode: PREUSO, preUsoCount: 6 },
+      ]);
+      const servicio = await construir(modelo, { [PREUSO]: REGLA });
 
-      const resultado = await servicio.checkEquipmentStatus({
-        equipmentId: 'TAG-001',
-        requestedTemplateCode: FRECUENTE_TECLE,
-      });
-
-      expect(resultado.shouldRedirect).toBe(true);
-      expect(resultado.openForm).toBe(PREUSO_TECLE);
-      expect(resultado.trackingData).toMatchObject({
-        preUsoCount: 2,
-        usageInterval: 6,
-        remainingUses: 4, // 6 - 2
-      });
+      await expect(
+        servicio.verificarControlDeUsos({
+          codigo: '210HS01',
+          templateCode: PREUSO,
+        }),
+      ).resolves.toMatchObject({ abrir: FRECUENTE, redirigir: true });
     });
 
-    it('cuando toca la frecuente, se permite y NO se redirige', async () => {
-      const { servicio } = await construir({
-        preUsoCount: 6,
-        needsFrecuenteInspection: true,
-      });
+    it('la frecuente, sin historial, manda al pre-uso', async () => {
+      const { modelo } = modeloEnMemoria();
+      const servicio = await construir(modelo, { [PREUSO]: REGLA });
 
-      const resultado = await servicio.checkEquipmentStatus({
-        equipmentId: 'TAG-001',
-        requestedTemplateCode: FRECUENTE_TECLE,
-      });
-
-      expect(resultado.canProceed).toBe(true);
-      expect(resultado.shouldRedirect).toBe(false);
-      expect(resultado.openForm).toBe(FRECUENTE_TECLE);
+      await expect(
+        servicio.verificarControlDeUsos({
+          codigo: '210HS01',
+          templateCode: FRECUENTE,
+        }),
+      ).resolves.toMatchObject({ abrir: PREUSO, redirigir: true, faltan: 6 });
     });
 
-    it('busca el seguimiento del PRE-USO, no el del frecuente', async () => {
-      // El contador vive en el pre-uso; consultar el del frecuente daria
-      // siempre vacio y el equipo quedaria atrapado en el bucle de redireccion.
-      const { servicio, modelo } = await construir(null);
+    it('una plantilla sin regla no aplica y no consulta la cuenta', async () => {
+      const { modelo } = modeloEnMemoria();
+      const servicio = await construir(modelo, {});
 
-      await servicio.checkEquipmentStatus({
-        equipmentId: 'TAG-001',
-        requestedTemplateCode: FRECUENTE_TECLE,
-      });
-
-      expect(modelo.findOne).toHaveBeenCalledWith({
-        equipmentId: 'TAG-001',
-        templateCode: PREUSO_TECLE,
-      });
+      await expect(
+        servicio.verificarControlDeUsos({
+          codigo: '210HS01',
+          templateCode: '1.02.P06.F39',
+        }),
+      ).resolves.toMatchObject({ aplica: false, redirigir: false });
+      expect(
+        (modelo as unknown as { findOne: jest.Mock }).findOne,
+      ).not.toHaveBeenCalled();
     });
   });
 
-  describe('pre-uso con contador (F24)', () => {
-    it('un equipo nuevo puede hacer su primer pre-uso', async () => {
-      const { servicio } = await construir(null);
+  describe('registrarControlDeUsos', () => {
+    it('el pre-uso suma un uso y al sexto exige la frecuente', async () => {
+      const { modelo, docs } = modeloEnMemoria([
+        { equipmentId: '210HS01', templateCode: PREUSO, preUsoCount: 5 },
+      ]);
+      const servicio = await construir(modelo, { [PREUSO]: REGLA });
 
-      const resultado = await servicio.checkEquipmentStatus({
-        equipmentId: 'TAG-NUEVO',
-        requestedTemplateCode: PREUSO_TECLE,
+      await servicio.registrarControlDeUsos({
+        codigo: '210hs01',
+        templateCode: PREUSO,
+        inspectionId: 'i6',
+        inspector: 'jperez',
       });
 
-      expect(resultado.canProceed).toBe(true);
-      expect(resultado.shouldRedirect).toBe(false);
-      expect(resultado.trackingData).toMatchObject({
+      expect(docs[0]).toMatchObject({
+        preUsoCount: 6,
+        needsFrecuenteInspection: true,
+        status: 'requires-frecuente',
+      });
+      expect(docs[0].save).toHaveBeenCalled();
+    });
+
+    it('el primer pre-uso de un equipo crea su cuenta', async () => {
+      const { modelo, docs } = modeloEnMemoria();
+      const servicio = await construir(modelo, { [PREUSO]: REGLA });
+
+      await servicio.registrarControlDeUsos({
+        codigo: '250 HS 064',
+        templateCode: PREUSO,
+        inspectionId: 'i1',
+      });
+
+      expect(docs).toHaveLength(1);
+      expect(docs[0]).toMatchObject({
+        equipmentId: '250HS064',
+        templateCode: PREUSO,
+        preUsoCount: 1,
+      });
+    });
+
+    it('la frecuente pone en cero la cuenta del pre-uso', async () => {
+      const { modelo, docs } = modeloEnMemoria([
+        {
+          equipmentId: '210HS01',
+          templateCode: PREUSO,
+          preUsoCount: 6,
+          needsFrecuenteInspection: true,
+          status: 'requires-frecuente',
+        },
+      ]);
+      const servicio = await construir(modelo, { [PREUSO]: REGLA });
+
+      await servicio.registrarControlDeUsos({
+        codigo: '210HS01',
+        templateCode: FRECUENTE,
+        inspectionId: 'f1',
+      });
+
+      expect(docs[0]).toMatchObject({
         preUsoCount: 0,
-        remainingUses: 6,
-      });
-    });
-
-    it('LA REGLA: agotados los pre-usos, se obliga a la frecuente', async () => {
-      const { servicio } = await construir({
-        preUsoCount: 6,
-        needsFrecuenteInspection: true,
-      });
-
-      const resultado = await servicio.checkEquipmentStatus({
-        equipmentId: 'TAG-001',
-        requestedTemplateCode: PREUSO_TECLE,
-      });
-
-      expect(resultado.shouldRedirect).toBe(true);
-      expect(resultado.openForm).toBe(FRECUENTE_TECLE);
-    });
-
-    it('mientras queden pre-usos, se permite y se informa cuantos faltan', async () => {
-      const { servicio } = await construir({
-        preUsoCount: 4,
         needsFrecuenteInspection: false,
+        status: 'ok',
       });
-
-      const resultado = await servicio.checkEquipmentStatus({
-        equipmentId: 'TAG-001',
-        requestedTemplateCode: PREUSO_TECLE,
-      });
-
-      expect(resultado.shouldRedirect).toBe(false);
-      expect(resultado.trackingData?.remainingUses).toBe(2);
     });
 
-    it('un contador pasado de vuelta no produce restantes negativos', async () => {
-      const { servicio } = await construir({
-        preUsoCount: 9, // mas de los 6 del intervalo
-        needsFrecuenteInspection: false,
+    it('sin código de equipo no anota nada', async () => {
+      const { modelo, docs } = modeloEnMemoria();
+      const servicio = await construir(modelo, { [PREUSO]: REGLA });
+
+      await servicio.registrarControlDeUsos({
+        codigo: '  ',
+        templateCode: PREUSO,
+        inspectionId: 'i1',
       });
 
-      const resultado = await servicio.checkEquipmentStatus({
-        equipmentId: 'TAG-001',
-        requestedTemplateCode: PREUSO_TECLE,
-      });
-
-      expect(resultado.trackingData?.remainingUses).toBe(0);
+      expect(docs).toHaveLength(0);
     });
   });
 
-  describe('formularios sin seguimiento especial', () => {
-    it('un pre-uso simple pasa directo, sin consultar el seguimiento', async () => {
-      const { servicio, modelo } = await construir(null);
-
-      const resultado = await servicio.checkEquipmentStatus({
-        equipmentId: 'ML-01',
-        requestedTemplateCode: MAN_LIFT,
+  describe('próxima inspección de una plantilla periódica', () => {
+    const anotar = async (proximaInspeccion: Date | null) => {
+      const { modelo, docs } = modeloEnMemoria();
+      const servicio = await construir(modelo, {});
+      await servicio.registerInspectionWithAutoTracking({
+        inspectionId: 'i1',
+        templateCode: '1.02.P06.F39',
+        verificationData: {
+          'IDENTIFICACIÓN INTERNA DEL EQUIPO': 'ZE-AM-CH-0001',
+        },
+        proximaInspeccion,
       });
+      return (docs[0] as unknown as { nextDueDate: Date }).nextDueDate;
+    };
 
-      expect(resultado.canProceed).toBe(true);
-      expect(resultado.shouldRedirect).toBe(false);
-      // Ni siquiera toca la base: no hay nada que consultar.
-      expect(modelo.findOne).not.toHaveBeenCalled();
+    it('la fecha de la plantilla manda sobre los 30 días fijos', async () => {
+      const primero = new Date('2027-01-01T04:00:00.000Z');
+      expect(await anotar(primero)).toEqual(primero);
     });
 
-    it('un formulario periodico pasa directo', async () => {
-      const { servicio } = await construir(null);
-
-      const resultado = await servicio.checkEquipmentStatus({
-        equipmentId: 'AM-01',
-        requestedTemplateCode: AMOLADORA,
-      });
-
-      expect(resultado.canProceed).toBe(true);
-      expect(resultado.shouldRedirect).toBe(false);
-      expect(resultado.openForm).toBe(AMOLADORA);
-    });
-
-    it('una plantilla sin configurar pasa directo, no bloquea', async () => {
-      const { servicio } = await construir(null);
-
-      const resultado = await servicio.checkEquipmentStatus({
-        equipmentId: 'X-01',
-        requestedTemplateCode: '9.99.INVENTADO.F01',
-      });
-
-      expect(resultado.canProceed).toBe(true);
-      expect(resultado.shouldRedirect).toBe(false);
-    });
-  });
-
-  describe('invariante general', () => {
-    it('ninguna combinacion deja al usuario sin formulario que abrir', async () => {
-      const casos = [
-        [FRECUENTE_TECLE, null],
-        [FRECUENTE_TECLE, { preUsoCount: 1, needsFrecuenteInspection: false }],
-        [FRECUENTE_TECLE, { preUsoCount: 6, needsFrecuenteInspection: true }],
-        [PREUSO_TECLE, null],
-        [PREUSO_TECLE, { preUsoCount: 6, needsFrecuenteInspection: true }],
-        [MAN_LIFT, null],
-        [AMOLADORA, null],
-      ] as const;
-
-      for (const [codigo, seguimiento] of casos) {
-        const { servicio } = await construir(seguimiento);
-        const resultado = await servicio.checkEquipmentStatus({
-          equipmentId: 'TAG-001',
-          requestedTemplateCode: codigo,
-        });
-
-        // Un `openForm` vacio deja la pantalla en blanco sin explicacion.
-        expect(resultado.openForm).toBeTruthy();
-        expect(resultado.message).toBeTruthy();
-      }
+    it('sin frecuencia en la plantilla, siguen los días fijos', async () => {
+      const dias = ((await anotar(null)).getTime() - Date.now()) / 86_400_000;
+      expect(Math.round(dias)).toBe(30);
     });
   });
 });
