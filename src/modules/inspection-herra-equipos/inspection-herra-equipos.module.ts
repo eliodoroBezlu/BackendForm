@@ -14,6 +14,7 @@ import { PdfHerraEquipoModule } from './pdf/excel-to-pdf.module';
 import { CommonModule } from '../../common/common.module';
 import { ParadasPlantaModule } from '../paradas-planta/paradas-planta.module';
 import { Equipo, EquipoSchema } from '../equipos/schemas/equipo.schema';
+import { EquiposModule } from '../equipos/equipos.module';
 import { CoberturaInspeccionController } from './cobertura-inspeccion.controller';
 import {
   AvisosEquiposController,
@@ -41,6 +42,7 @@ import { CoberturaInspeccionService } from './cobertura-inspeccion.service';
     PdfHerraEquipoModule,
     CommonModule,
     ParadasPlantaModule,
+    EquiposModule,
   ],
   controllers: [
     InspectionsHerraEquiposController,

@@ -9,6 +9,7 @@ import {
 import { InspectionStatus } from './types/IProps';
 import { Equipo } from '../equipos/schemas/equipo.schema';
 import { claseDeEstado } from '../equipos/domain/estado-equipo';
+import { CambioEstadoService } from '../equipos/cambio-estado.service';
 import { TemplateHerraEquiposService } from '../template-herra-equipos/template-herra-equipos.service';
 import { TemplateHerraEquipos } from '../template-herra-equipos/schemas/template-herra-equipo.schema';
 import {
@@ -18,6 +19,7 @@ import {
   fallasCriticas,
   fallasDelEquipo,
   type EstadoDelControl,
+  type FallaCritica,
 } from './domain/control-inteligente';
 import { codigosDeInspeccion } from './domain/codigos-de-inspeccion';
 
@@ -61,6 +63,7 @@ export class ControlInteligenteService {
     @InjectModel(Equipo.name)
     private readonly equipos: Model<Equipo>,
     private readonly plantillas: TemplateHerraEquiposService,
+    private readonly cambiosDeEstado: CambioEstadoService,
   ) {}
 
   /** Devuelve la inspección con su resultado, o la misma si no corresponde. */
@@ -84,8 +87,9 @@ export class ControlInteligenteService {
 
       const resultados: EquipoControlado[] = [];
       for (const equipo of revisados) {
+        const suyas = fallasDelEquipo(fallas, equipo.tipo_equipo, porElemento);
         const estado = estadoDelControl(
-          fallasDelEquipo(fallas, equipo.tipo_equipo, porElemento).length > 0,
+          suyas.length > 0,
           inspeccion.outOfService?.status,
         );
         const previo = previos.find(
@@ -97,6 +101,7 @@ export class ControlInteligenteService {
           estado,
           previo?.estadoAnterior,
         );
+        await this.anotarCambio(equipo, inspeccion, estado, previo, suyas);
         resultados.push({
           equipo_id: equipo._id,
           codigo: equipo.codigo,
@@ -133,6 +138,44 @@ export class ControlInteligenteService {
       );
       return inspeccion;
     }
+  }
+
+  /** Deja el porqué en el historial del equipo, si esta inspección lo cambió. */
+  private async anotarCambio(
+    equipo: EquipoLeido,
+    inspeccion: InspectionHerraEquiposDocument,
+    estado: EstadoDelControl | null,
+    previo: EquipoControlado | undefined,
+    fallas: readonly FallaCritica[],
+  ): Promise<void> {
+    const antes = equipo.estado || 'Operativo';
+    const loCambioEsta =
+      String(equipo.inoperativo_por_inspeccion ?? '') ===
+      String(inspeccion._id);
+    const clase = claseDeEstado(antes);
+    if (!loCambioEsta && clase !== 'operativo' && clase !== 'parada-de-planta')
+      return;
+    const despues =
+      estado ?? (loCambioEsta ? previo?.estadoAnterior || 'Operativo' : antes);
+    await this.cambiosDeEstado.anotar({
+      equipo_id: equipo._id,
+      codigo: equipo.codigo,
+      antes,
+      despues,
+      motivo: estado
+        ? `Inspección ${inspeccion.templateCode}`
+        : `Se corrigió la inspección ${inspeccion.templateCode}`,
+      detalle: fallas
+        .map((f) => [f.pregunta, f.observacion].filter(Boolean).join(': '))
+        .join('; ')
+        .slice(0, 1000),
+      origen: 'inspeccion',
+      usuario:
+        String(inspeccion.inspectorSignature?.inspectorName ?? '').trim() ||
+        inspeccion.submittedBy ||
+        'desconocido',
+      inspeccion_id: inspeccion._id as Types.ObjectId,
+    });
   }
 
   /** Los equipos elegidos o, si no se eligió ninguno, los de sus códigos. */

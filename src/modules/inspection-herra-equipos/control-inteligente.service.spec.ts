@@ -7,6 +7,7 @@ describe('ControlInteligenteService', () => {
   const inspeccionId = new Types.ObjectId();
 
   const construir = (equipo: object, tipos = ['Amoladora']) => {
+    const anotar = jest.fn(() => Promise.resolve());
     const updateOne = jest.fn(() => ({ exec: () => Promise.resolve({}) }));
     const leidos = {
       select: () => ({
@@ -45,8 +46,9 @@ describe('ControlInteligenteService', () => {
       { findByIdAndUpdate } as never,
       { find: () => leidos, updateOne } as never,
       { findOne: () => Promise.resolve(plantilla) } as never,
+      { anotar } as never,
     );
-    return { servicio, updateOne, findByIdAndUpdate };
+    return { servicio, updateOne, findByIdAndUpdate, anotar };
   };
 
   const inspeccion = (valor: string, extra: object = {}) =>
@@ -70,6 +72,23 @@ describe('ControlInteligenteService', () => {
           inoperativo_por_inspeccion: inspeccionId,
         },
       },
+    );
+  });
+
+  it('deja escrito en el historial por qué cambió', async () => {
+    const { servicio, anotar } = construir({ estado: 'Operativo' });
+    await servicio.evaluar(
+      inspeccion('no', { templateCode: 'F39', submittedBy: 'ana' }),
+    );
+    expect(anotar).toHaveBeenCalledWith(
+      expect.objectContaining({
+        antes: 'Operativo',
+        despues: 'Inoperativo',
+        motivo: 'Inspección F39',
+        detalle: 'Guarda',
+        origen: 'inspeccion',
+        usuario: 'ana',
+      }),
     );
   });
 
@@ -162,6 +181,7 @@ describe('ControlInteligenteService', () => {
       {} as never,
       {} as never,
       { findOne: () => Promise.reject(new Error('sin plantilla')) } as never,
+      {} as never,
     );
     const guardada = inspeccion('no');
     await expect(servicio.evaluar(guardada)).resolves.toBe(guardada);

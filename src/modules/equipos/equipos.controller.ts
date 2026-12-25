@@ -21,6 +21,8 @@ import { MigracionService } from './migracion.service';
 import { EquiposExcelService } from './equipos-excel.service';
 import { CreateEquipoDto } from './dto/create-equipo.dto';
 import { UpdateEquipoDto } from './dto/update-equipo.dto';
+import { CambiarEstadoDto } from './dto/cambiar-estado.dto';
+import { CambioEstadoService } from './cambio-estado.service';
 import { ExportarEquiposDto } from './dto/exportar-equipos.dto';
 import {
   buildContentDispositionHeader,
@@ -42,6 +44,7 @@ export class EquiposController {
     private readonly equiposService: EquiposService,
     private readonly migracionService: MigracionService,
     private readonly equiposExcelService: EquiposExcelService,
+    private readonly cambiosDeEstado: CambioEstadoService,
   ) {}
 
   @Post()
@@ -64,6 +67,34 @@ export class EquiposController {
   )
   findAll() {
     return this.equiposService.findAll();
+  }
+
+  /** Los que hoy no se pueden usar y por qué; el supervisor ve su área. */
+  @Get('fuera-de-uso')
+  @Roles(Role.ADMIN, Role.SUPERVISOR, Role.SUPERINTENDENTE)
+  fueraDeUso(
+    @CurrentUser('username') username?: string,
+    @CurrentUser('roles') roles?: string[],
+  ) {
+    return this.cambiosDeEstado.fueraDeUso({ username, roles });
+  }
+
+  @Get(':id/estados')
+  @Roles(Role.ADMIN, Role.SUPERVISOR, Role.SUPERINTENDENTE)
+  historialDeEstados(@Param('id') id: string) {
+    return this.cambiosDeEstado.historial(id);
+  }
+
+  /** Administración cambia cualquiera; el supervisor, solo los de su área. */
+  @Post(':id/estado')
+  @Roles(Role.ADMIN, Role.SUPERVISOR)
+  cambiarEstado(
+    @Param('id') id: string,
+    @Body() dto: CambiarEstadoDto,
+    @CurrentUser('username') username?: string,
+    @CurrentUser('roles') roles?: string[],
+  ) {
+    return this.cambiosDeEstado.cambiar(id, dto, { username, roles });
   }
 
   @Get(':id')
