@@ -36,6 +36,8 @@ export interface InspeccionDeGrafico {
   /** Las herramientas reconocidas y, de ellas, las que no cumplieron. */
   equipos: string[];
   inoperativos: string[];
+  /** El formato concluyó «Mantenimiento» en vez de «Rechazado». */
+  enMantenimiento?: boolean;
   fecha: Date;
   /** AAAA-MM en Bolivia. */
   mes: string;
@@ -302,7 +304,7 @@ export function detalleDelArea(datos: Datos, area: string): FilaDeDetalle[] {
 export interface FilaDeHistorial {
   id: string;
   fecha: Date;
-  resultado: 'operativo' | 'inoperativo';
+  resultado: 'operativo' | 'inoperativo' | 'mantenimiento';
   observacion: string;
   inspector: string;
 }
@@ -333,7 +335,9 @@ export function historialDe(
       id: i.id,
       fecha: i.fecha,
       resultado: i.inoperativos.includes(equipoId)
-        ? 'inoperativo'
+        ? i.enMantenimiento
+          ? 'mantenimiento'
+          : 'inoperativo'
         : 'operativo',
       observacion: fallas.map((f) => f.observacion || f.pregunta).join('; '),
       inspector: i.inspector,
@@ -341,10 +345,10 @@ export function historialDe(
   });
   // La racha de inspecciones inoperativas más reciente.
   let racha = 0;
-  while (filas[racha]?.resultado === 'inoperativo') racha++;
+  while (filas[racha] && filas[racha].resultado !== 'operativo') racha++;
   return {
     inspecciones: filas.length,
-    vecesInoperativa: filas.filter((f) => f.resultado === 'inoperativo').length,
+    vecesInoperativa: filas.filter((f) => f.resultado !== 'operativo').length,
     fallaMasRepetida: deMayorAMenor(preguntas)[0]?.[0] ?? null,
     inoperativaDesde:
       racha > 0 && claseDeEstado(estado) === 'inoperativo'

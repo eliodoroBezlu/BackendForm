@@ -6,6 +6,8 @@
  * - **No cumple** es responder No, Malo, Mal o Mantenimiento. «No aplica» no
  *   es una falla, y una pregunta sin responder tampoco: que se respondan todas
  *   lo exige el formulario.
+ * - Si el formato termina en una **conclusión** (la inspección frecuente de
+ *   tecles: apto, mantenimiento o rechazado), manda la conclusión.
  * - En el SPCC se decide **por elemento**: una falla del conector no deja
  *   fuera de uso al arnés.
  *
@@ -55,6 +57,29 @@ const RESPUESTAS_QUE_NO_CUMPLEN: Record<string, string> = {
 export function respuestaQueNoCumple(valor: unknown): string | null {
   if (typeof valor !== 'string' && typeof valor !== 'boolean') return null;
   return RESPUESTAS_QUE_NO_CUMPLEN[String(valor).trim().toLowerCase()] ?? null;
+}
+
+/** Cómo queda un equipo que no debe usarse. */
+export type EstadoDelControl = 'Inoperativo' | 'Mantenimiento';
+
+/**
+ * El estado que le toca al equipo; `null` si puede usarse.
+ *
+ * La conclusión la decide el inspector después de ver todos los ítems: un tecle
+ * «Apto» puede tener anotado un mantenimiento menor. Otros formatos usan el
+ * mismo campo para «¿Está fuera de servicio?» (sí/no): ahí no hay conclusión y
+ * deciden las preguntas críticas.
+ */
+export function estadoDelControl(
+  hayFalla: boolean,
+  conclusion?: unknown,
+): EstadoDelControl | null {
+  const texto =
+    typeof conclusion === 'string' ? conclusion.trim().toLowerCase() : '';
+  if (texto === 'apto') return null;
+  if (texto === 'mantenimiento') return 'Mantenimiento';
+  if (texto === 'rechazado') return 'Inoperativo';
+  return hayFalla ? 'Inoperativo' : null;
 }
 
 const esObjeto = (v: unknown): v is Record<string, unknown> =>

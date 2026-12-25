@@ -179,8 +179,8 @@ export class EquipoControlado {
   @Prop()
   tipo: string;
 
-  @Prop({ enum: ['cumple', 'inoperativo'] })
-  resultado: 'cumple' | 'inoperativo';
+  @Prop({ enum: ['cumple', 'inoperativo', 'mantenimiento'] })
+  resultado: 'cumple' | 'inoperativo' | 'mantenimiento';
 
   /** El estado que tenía, si esta inspección se lo cambió. */
   @Prop()

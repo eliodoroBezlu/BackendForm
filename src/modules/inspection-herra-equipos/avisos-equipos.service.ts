@@ -21,6 +21,8 @@ export interface AvisoDeEquipo {
   inspector: string;
   /** Los que quedaron inoperativos, de `revisados`. */
   equipos: { id: string; codigo: string; descripcion?: string }[];
+  /** El formato concluyó «Mantenimiento», no «Rechazado». */
+  enMantenimiento: boolean;
   revisados: number;
   fallas: { numero: number; pregunta: string; observacion: string }[];
 }
@@ -47,7 +49,9 @@ export class AvisosEquiposService {
     const desde = new Date(Date.now() - DIAS_DE_AVISO * 86_400_000);
     const docs = await this.inspecciones
       .find({
-        'controlInteligente.equipos.resultado': 'inoperativo',
+        'controlInteligente.equipos.resultado': {
+          $in: ['inoperativo', 'mantenimiento'],
+        },
         'controlInteligente.evaluadoEn': { $gte: desde },
       })
       .select(
@@ -77,12 +81,15 @@ export class AvisosEquiposService {
       inspector:
         d.inspectorSignature?.inspectorName?.trim() || d.submittedBy || '',
       equipos: d.controlInteligente.equipos
-        .filter((e) => e.resultado === 'inoperativo')
+        .filter((e) => e.resultado !== 'cumple')
         .map((e) => ({
           id: String(e.equipo_id),
           codigo: e.codigo,
           descripcion: e.descripcion,
         })),
+      enMantenimiento: d.controlInteligente.equipos.some(
+        (e) => e.resultado === 'mantenimiento',
+      ),
       revisados: d.controlInteligente.equipos.length,
       fallas: d.controlInteligente.fallas.map((f) => ({
         numero: f.numero,
@@ -109,7 +116,7 @@ export class AvisosEquiposService {
   ): Promise<Map<string, string>> {
     const ids = docs.flatMap((d) =>
       d.controlInteligente.equipos
-        .filter((e) => e.resultado === 'inoperativo')
+        .filter((e) => e.resultado !== 'cumple')
         .map((e) => e.equipo_id),
     );
     const equipos = await this.equipos
@@ -129,7 +136,7 @@ export class AvisosEquiposService {
     areaDe: Map<string, string>,
   ): string[] {
     const suyas = d.controlInteligente.equipos
-      .filter((e) => e.resultado === 'inoperativo')
+      .filter((e) => e.resultado !== 'cumple')
       .map((e) => areaDe.get(String(e.equipo_id)) ?? '')
       .filter(Boolean);
     return [...new Set(suyas.length > 0 ? suyas : d.area ? [d.area] : [])];

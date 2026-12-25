@@ -128,7 +128,11 @@ export class GraficosDocumentosService {
           h?.codigo ?? '',
           h?.tipo ?? '',
           h?.area ?? '',
-          i.inoperativos.includes(id) ? 'Inoperativo' : 'Operativo',
+          !i.inoperativos.includes(id)
+            ? 'Operativo'
+            : i.enMantenimiento
+              ? 'Mantenimiento'
+              : 'Inoperativo',
           fallas.map((f) => f.pregunta).join('; '),
           fallas
             .map((f) => f.observacion)
@@ -173,7 +177,7 @@ export class GraficosDocumentosService {
       ],
       h.filas.map((f) => [
         diaEnBolivia(f.fecha),
-        f.resultado === 'inoperativo' ? 'Inoperativo' : 'Operativo',
+        NOMBRE_ESTADO[f.resultado],
         f.observacion,
         f.inspector,
       ]),
