@@ -24,6 +24,7 @@ import {
   caracteristicaDeCabecera,
 } from '../config-formulario/domain/caracteristicas';
 import { RespaldoInventarioService } from './importacion/respaldo-inventario.service';
+import { CambioEstadoService } from './cambio-estado.service';
 
 /** Lo que pasaría (o pasó) con una fila: para la vista previa. */
 export interface CambioDeFila {
@@ -195,6 +196,7 @@ export class MigracionService {
     private readonly resolucion: ResolucionOrganizacionalService,
     private readonly tiposEquipo: ConfigFormularioService,
     private readonly respaldo: RespaldoInventarioService,
+    private readonly cambiosDeEstado: CambioEstadoService,
   ) {}
 
   async ejecutarMigracionDesdePath(
@@ -731,11 +733,21 @@ export class MigracionService {
         if (v === undefined) unset[k] = '';
         else set[k] = v;
       }
-      const id = existente._id;
+      const { _id: id, estado: antes } = existente;
       escribir(async () => {
         await this.equipoModel
           .findByIdAndUpdate(id, { $set: set, $unset: unset })
           .exec();
+        if (campos.includes('estado'))
+          await this.cambiosDeEstado.anotar({
+            equipo_id: id as Types.ObjectId,
+            codigo,
+            antes: antes || 'Operativo',
+            despues: (datos.estado as string | undefined) || 'Operativo',
+            motivo: 'Carga del Excel del inventario',
+            origen: 'excel',
+            usuario: corrida.firma,
+          });
         cambio('actualizar', campos);
         total.actualizados++;
       });

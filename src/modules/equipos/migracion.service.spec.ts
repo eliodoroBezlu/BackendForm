@@ -8,6 +8,7 @@ import { ClasificacionService } from '../clasificacion/clasificacion.service';
 import { ResolucionOrganizacionalService } from './importacion/resolucion-organizacional.service';
 import { ConfigFormularioService } from '../config-formulario/config-formulario.service';
 import { RespaldoInventarioService } from './importacion/respaldo-inventario.service';
+import { CambioEstadoService } from './cambio-estado.service';
 
 describe('MigracionService', () => {
   let service: MigracionService;
@@ -96,6 +97,7 @@ describe('MigracionService', () => {
         },
         { provide: ConfigFormularioService, useValue: mockTipos },
         { provide: RespaldoInventarioService, useValue: mockRespaldo },
+        { provide: CambioEstadoService, useValue: { anotar: jest.fn() } },
       ],
     }).compile();
 

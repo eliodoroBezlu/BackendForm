@@ -9,13 +9,17 @@ import {
 import { InspectionStatus } from './types/IProps';
 import { Equipo } from '../equipos/schemas/equipo.schema';
 import { claseDeEstado } from '../equipos/domain/estado-equipo';
+import { CambioEstadoService } from '../equipos/cambio-estado.service';
 import { TemplateHerraEquiposService } from '../template-herra-equipos/template-herra-equipos.service';
 import { TemplateHerraEquipos } from '../template-herra-equipos/schemas/template-herra-equipo.schema';
 import {
   equipoPorCodigo,
   esPorElemento,
+  estadoDelControl,
   fallasCriticas,
   fallasDelEquipo,
+  type EstadoDelControl,
+  type FallaCritica,
 } from './domain/control-inteligente';
 import { codigosDeInspeccion } from './domain/codigos-de-inspeccion';
 
@@ -32,14 +36,19 @@ interface EquipoLeido {
 const CAMPOS_EQUIPO =
   'codigo codigo_antiguo descripcion tipo_equipo estado inoperativo_por_inspeccion';
 
+const RESULTADO: Record<EstadoDelControl, EquipoControlado['resultado']> = {
+  Inoperativo: 'inoperativo',
+  Mantenimiento: 'mantenimiento',
+};
+
 const TERMINADAS: ReadonlySet<InspectionStatus> = new Set([
   InspectionStatus.COMPLETED,
   InspectionStatus.PENDING_APPROVAL,
 ]);
 
 /**
- * Evalúa una inspección terminada y deja Inoperativo al equipo que no cumplió
- * una pregunta crítica. Las reglas están en `domain/control-inteligente.ts`.
+ * Evalúa una inspección terminada y deja fuera de uso al equipo que no cumplió:
+ * Inoperativo, o en Mantenimiento si así lo concluye el formato. Las reglas están en `domain/control-inteligente.ts`.
  *
  * Nunca hace fallar el guardado: la inspección ya está en la base, y perder el
  * trabajo del inspector sería peor que dejar un estado sin cambiar.
@@ -54,6 +63,7 @@ export class ControlInteligenteService {
     @InjectModel(Equipo.name)
     private readonly equipos: Model<Equipo>,
     private readonly plantillas: TemplateHerraEquiposService,
+    private readonly cambiosDeEstado: CambioEstadoService,
   ) {}
 
   /** Devuelve la inspección con su resultado, o la misma si no corresponde. */
@@ -77,23 +87,27 @@ export class ControlInteligenteService {
 
       const resultados: EquipoControlado[] = [];
       for (const equipo of revisados) {
-        const falla =
-          fallasDelEquipo(fallas, equipo.tipo_equipo, porElemento).length > 0;
+        const suyas = fallasDelEquipo(fallas, equipo.tipo_equipo, porElemento);
+        const estado = estadoDelControl(
+          suyas.length > 0,
+          inspeccion.outOfService?.status,
+        );
         const previo = previos.find(
           (p) => String(p.equipo_id) === String(equipo._id),
         );
         const estadoAnterior = await this.ajustarEstado(
           equipo,
           inspeccionId,
-          falla,
+          estado,
           previo?.estadoAnterior,
         );
+        await this.anotarCambio(equipo, inspeccion, estado, previo, suyas);
         resultados.push({
           equipo_id: equipo._id,
           codigo: equipo.codigo,
           descripcion: equipo.descripcion,
           tipo: equipo.tipo_equipo,
-          resultado: falla ? 'inoperativo' : 'cumple',
+          resultado: estado ? RESULTADO[estado] : 'cumple',
           estadoAnterior,
         });
       }
@@ -124,6 +138,44 @@ export class ControlInteligenteService {
       );
       return inspeccion;
     }
+  }
+
+  /** Deja el porqué en el historial del equipo, si esta inspección lo cambió. */
+  private async anotarCambio(
+    equipo: EquipoLeido,
+    inspeccion: InspectionHerraEquiposDocument,
+    estado: EstadoDelControl | null,
+    previo: EquipoControlado | undefined,
+    fallas: readonly FallaCritica[],
+  ): Promise<void> {
+    const antes = equipo.estado || 'Operativo';
+    const loCambioEsta =
+      String(equipo.inoperativo_por_inspeccion ?? '') ===
+      String(inspeccion._id);
+    const clase = claseDeEstado(antes);
+    if (!loCambioEsta && clase !== 'operativo' && clase !== 'parada-de-planta')
+      return;
+    const despues =
+      estado ?? (loCambioEsta ? previo?.estadoAnterior || 'Operativo' : antes);
+    await this.cambiosDeEstado.anotar({
+      equipo_id: equipo._id,
+      codigo: equipo.codigo,
+      antes,
+      despues,
+      motivo: estado
+        ? `Inspección ${inspeccion.templateCode}`
+        : `Se corrigió la inspección ${inspeccion.templateCode}`,
+      detalle: fallas
+        .map((f) => [f.pregunta, f.observacion].filter(Boolean).join(': '))
+        .join('; ')
+        .slice(0, 1000),
+      origen: 'inspeccion',
+      usuario:
+        String(inspeccion.inspectorSignature?.inspectorName ?? '').trim() ||
+        inspeccion.submittedBy ||
+        'desconocido',
+      inspeccion_id: inspeccion._id as Types.ObjectId,
+    });
   }
 
   /** Los equipos elegidos o, si no se eligió ninguno, los de sus códigos. */
@@ -181,31 +233,37 @@ export class ControlInteligenteService {
   private async ajustarEstado(
     equipo: EquipoLeido,
     inspeccionId: Types.ObjectId,
-    falla: boolean,
+    estado: EstadoDelControl | null,
     estadoAnterior?: string,
   ): Promise<string | undefined> {
     const loCambioEsta =
       String(equipo.inoperativo_por_inspeccion ?? '') === String(inspeccionId);
-    if (falla) {
-      if (loCambioEsta) return estadoAnterior;
+    if (estado) {
+      if (loCambioEsta && equipo.estado === estado) return estadoAnterior;
       const clase = claseDeEstado(equipo.estado);
-      if (clase !== 'operativo' && clase !== 'parada-de-planta')
+      if (
+        !loCambioEsta &&
+        clase !== 'operativo' &&
+        clase !== 'parada-de-planta'
+      )
         return undefined;
       await this.equipos
         .updateOne(
           { _id: equipo._id },
           {
             $set: {
-              estado: 'Inoperativo',
+              estado,
               inoperativo_por_inspeccion: inspeccionId,
             },
           },
         )
         .exec();
       this.logger.warn(
-        `Equipo ${equipo.codigo} pasó a Inoperativo por la inspección ${String(inspeccionId)}`,
+        `Equipo ${equipo.codigo} pasó a ${estado} por la inspección ${String(inspeccionId)}`,
       );
-      return equipo.estado?.trim() || 'Operativo';
+      return loCambioEsta
+        ? estadoAnterior
+        : equipo.estado?.trim() || 'Operativo';
     }
     if (loCambioEsta)
       await this.equipos

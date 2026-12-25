@@ -287,6 +287,8 @@ export class EquiposService {
 
     const { responsables: responsablesDto, ...resto } = updateDto;
     const updateObj: Record<string, unknown> = { ...resto };
+    // El estado no se edita aquí: `CambioEstadoService` exige el porqué.
+    delete updateObj.estado;
 
     // Cambiar de tipo o de características vuelve a revisar contra el tipo.
     // Lo que no cambió no se revisa: un dato viejo no traba la edición.
@@ -315,9 +317,6 @@ export class EquiposService {
         updateDto.clasificacion_id,
       );
     if (usuario) updateObj.actualizadoPor = usuario;
-    // Un cambio de estado a mano manda sobre el del control inteligente.
-    if (updateDto.estado !== undefined && updateDto.estado !== existing.estado)
-      updateObj.inoperativo_por_inspeccion = null;
 
     const updated = await this.equipoModel
       .findByIdAndUpdate(id, updateObj, { new: true })

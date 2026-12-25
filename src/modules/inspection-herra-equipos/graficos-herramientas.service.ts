@@ -24,6 +24,7 @@ import {
 } from './domain/area-de-verificacion';
 import {
   esPorElemento,
+  estadoDelControl,
   fallasCriticas,
   fallasDelEquipo,
 } from './domain/control-inteligente';
@@ -329,13 +330,18 @@ export class GraficosHerramientasService {
           fallasDelEquipo(criticas, tipoDe.get(id) ?? '', porElemento),
         ]),
       );
+      const conclusion = i.outOfService?.status;
       const fecha = new Date(i.submittedAt);
       const { anio, mes } = mesEnBolivia(fecha);
       return [
         {
           id: String(i._id),
           equipos,
-          inoperativos: equipos.filter((id) => fallasDe.get(id)?.length),
+          inoperativos: equipos.filter((id) =>
+            estadoDelControl(!!fallasDe.get(id)?.length, conclusion),
+          ),
+          enMantenimiento:
+            estadoDelControl(false, conclusion) === 'Mantenimiento',
           fecha,
           mes: claveMes(anio, mes),
           inspector:

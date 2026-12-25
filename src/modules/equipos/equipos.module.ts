@@ -6,6 +6,11 @@ import { EquiposExcelService } from './equipos-excel.service';
 import { ResolucionOrganizacionalService } from './importacion/resolucion-organizacional.service';
 import { RespaldoInventarioService } from './importacion/respaldo-inventario.service';
 import { EquiposController } from './equipos.controller';
+import { CambioEstadoService } from './cambio-estado.service';
+import {
+  CambioEstado,
+  CambioEstadoSchema,
+} from './schemas/cambio-estado.schema';
 import { Equipo, EquipoSchema } from './schemas/equipo.schema';
 import { ConfigFormularioModule } from '../config-formulario/config-formulario.module';
 import { UbicacionModule } from '../ubicacion/ubicacion.module';
@@ -25,6 +30,7 @@ import {
   imports: [
     MongooseModule.forFeature([
       { name: Equipo.name, schema: EquipoSchema },
+      { name: CambioEstado.name, schema: CambioEstadoSchema },
       { name: Area.name, schema: AreaSchema },
       { name: Superintendencia.name, schema: SuperintendenciaSchema },
       { name: Gerencia.name, schema: GerenciaSchema },
@@ -43,7 +49,13 @@ import {
     EquiposExcelService,
     ResolucionOrganizacionalService,
     RespaldoInventarioService,
+    CambioEstadoService,
   ],
-  exports: [EquiposService, MigracionService, ResolucionOrganizacionalService],
+  exports: [
+    EquiposService,
+    MigracionService,
+    ResolucionOrganizacionalService,
+    CambioEstadoService,
+  ],
 })
 export class EquiposModule {}
