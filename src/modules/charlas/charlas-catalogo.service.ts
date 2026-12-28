@@ -13,8 +13,8 @@ import { Pgr } from '../pgr/schemas/pgr.schema';
 import { Charla, type MaterialCharla } from './schemas/charla.schema';
 import { MetaCharlas } from './schemas/meta-charlas.schema';
 import { problemaDelMaterial } from './domain/material';
-import { sinTildes } from './domain/personas';
-import { areaDeCharlas, nombresGuardados } from './domain/areas-juntas';
+import { sinTildes } from '../../common/utils/sin-tildes.util';
+import { areaJunta, nombresGuardados } from '../area/domain/areas-juntas';
 import type { TipoConCatalogo } from './domain/tipos';
 import type {
   ActualizarCharlaDto,
@@ -138,7 +138,7 @@ export class CharlasCatalogoService {
    * tenían metas separadas, vale la que se puso ya juntas o, sin esa, la última.
    */
   async metasDelAnio(area: string, anio: number): Promise<MetaCharlas[]> {
-    const nombre = areaDeCharlas(area);
+    const nombre = areaJunta(area);
     const guardadas = await this.metas
       .find({ area: { $in: nombresGuardados(area) }, anio })
       .sort({ updatedAt: 1 })
@@ -176,7 +176,7 @@ export class CharlasCatalogoService {
     await this.metas.bulkWrite(
       meses.map((mes) => ({
         updateOne: {
-          filter: { area: areaDeCharlas(dto.area), anio: dto.anio, mes },
+          filter: { area: areaJunta(dto.area), anio: dto.anio, mes },
           update: {
             $set: {
               pgr: dto.pgr,

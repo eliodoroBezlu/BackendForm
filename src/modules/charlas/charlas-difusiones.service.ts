@@ -26,7 +26,7 @@ import {
   mesDeDia,
 } from './domain/fecha-bolivia';
 import { sumaAlAlcance } from './domain/personas';
-import { areaDeCharlas, nombresGuardados } from './domain/areas-juntas';
+import { areaJunta, nombresGuardados } from '../area/domain/areas-juntas';
 import type {
   CerrarDifusionDto,
   EmpezarDifusionDto,
@@ -54,7 +54,7 @@ export class CharlasDifusionesService {
     if (compararMeses(mes, mesDeDia(dia)) > 0)
       throw new BadRequestException('No se puede registrar en un mes futuro.');
 
-    const area = areaDeCharlas(dto.area);
+    const area = areaJunta(dto.area);
     const { charlaId, tema } = await this.tema(dto);
     const organizador = dto.organizadorPersona
       ? await this.personas.porClave(dto.organizadorPersona)

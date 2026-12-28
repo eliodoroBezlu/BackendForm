@@ -1,17 +1,17 @@
 /**
- * Áreas que dan sus charlas juntas. En el maestro siguen siendo dos (tienen sus
- * equipos e inspecciones aparte); en las charlas son una sola, con el personal
- * de las dos. TypeScript puro.
+ * Áreas que trabajan juntas: dan las mismas charlas y son una sola fila en la
+ * matriz de inspecciones. En el maestro siguen siendo dos, con sus equipos e
+ * inspecciones aparte. TypeScript puro.
  */
-import { sinTildes } from './personas';
+import { sinTildes } from '../../../common/utils/sin-tildes.util';
 
-export interface AreaDeCharlas {
+export interface AreaJunta {
   nombre: string;
   /** Las áreas del maestro que reúne. */
   incluye: string[];
 }
 
-const JUNTAS: readonly AreaDeCharlas[] = [
+const JUNTAS: readonly AreaJunta[] = [
   {
     nombre: 'Lubricación y Maq. Herramientas',
     incluye: ['Lubricacion', 'Maq Herramientas'],
@@ -24,14 +24,13 @@ const JUNTAS: readonly AreaDeCharlas[] = [
 
 const iguales = (a: string, b: string) => sinTildes(a) === sinTildes(b);
 
-const junta = (area: string): AreaDeCharlas | undefined =>
+const junta = (area: string): AreaJunta | undefined =>
   JUNTAS.find((j) => [j.nombre, ...j.incluye].some((n) => iguales(n, area)));
 
-/** El nombre con el que un área da sus charlas. */
-export const areaDeCharlas = (area: string): string =>
-  junta(area)?.nombre ?? area;
+/** El nombre con el que sale un área: el de las dos, si va con otra. */
+export const areaJunta = (area: string): string => junta(area)?.nombre ?? area;
 
-/** Las áreas del maestro cuyo personal va a sus charlas. */
+/** Las áreas del maestro que reúne. */
 export const areasQueReune = (area: string): string[] =>
   junta(area)?.incluye ?? [area];
 
@@ -44,11 +43,11 @@ export const nombresGuardados = (area: string): string[] => {
   return j ? [j.nombre, ...j.incluye] : [area];
 };
 
-/** Las áreas para elegir en charlas, a partir de las activas del maestro. */
-export function paraElegir(delMaestro: readonly string[]): AreaDeCharlas[] {
-  const porNombre = new Map<string, AreaDeCharlas>();
+/** Las áreas para elegir, a partir de las activas del maestro. */
+export function paraElegir(delMaestro: readonly string[]): AreaJunta[] {
+  const porNombre = new Map<string, AreaJunta>();
   for (const area of delMaestro) {
-    const nombre = areaDeCharlas(area);
+    const nombre = areaJunta(area);
     const incluye = porNombre.get(nombre)?.incluye ?? [];
     porNombre.set(nombre, { nombre, incluye: [...incluye, area] });
   }

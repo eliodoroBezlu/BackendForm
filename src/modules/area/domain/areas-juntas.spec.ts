@@ -1,18 +1,16 @@
 import {
-  areaDeCharlas,
+  areaJunta,
   areasQueReune,
   nombresGuardados,
   paraElegir,
 } from './areas-juntas';
 
-describe('áreas que dan sus charlas juntas', () => {
+describe('áreas que trabajan juntas', () => {
   it('las dos áreas llevan al mismo nombre, escritas como sea', () => {
     for (const a of ['Lubricacion', 'lubricación', 'Maq Herramientas'])
-      expect(areaDeCharlas(a)).toBe('Lubricación y Maq. Herramientas');
-    expect(areaDeCharlas('Vias ferreas')).toBe(
-      areaDeCharlas('Recursos Hídricos'),
-    );
-    expect(areaDeCharlas('Chancado')).toBe('Chancado');
+      expect(areaJunta(a)).toBe('Lubricación y Maq. Herramientas');
+    expect(areaJunta('Vias ferreas')).toBe(areaJunta('Recursos Hídricos'));
+    expect(areaJunta('Chancado')).toBe('Chancado');
   });
 
   it('reúne el personal de las dos', () => {

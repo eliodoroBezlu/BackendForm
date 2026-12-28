@@ -36,6 +36,7 @@ import { UbicacionModule } from './modules/ubicacion/ubicacion.module';
 import { ClasificacionModule } from './modules/clasificacion/clasificacion.module';
 import { ConfigBienvenidaModule } from './modules/config-bienvenida/config-bienvenida.module';
 import { CharlasModule } from './modules/charlas/charlas.module';
+import { MatrizInspeccionesModule } from './modules/matriz-inspecciones/matriz-inspecciones.module';
 import { ParadasPlantaModule } from './modules/paradas-planta/paradas-planta.module';
 import { ConfigFormularioModule } from './modules/config-formulario/config-formulario.module';
 import { EquiposModule } from './modules/equipos/equipos.module';
@@ -96,6 +97,7 @@ import { MonitoreoEquiposModule } from './modules/monitoreo-equipos/monitoreo-eq
     ConfigFormularioModule,
     ConfigBienvenidaModule,
     ParadasPlantaModule,
+    MatrizInspeccionesModule,
     CharlasModule,
     EquiposModule,
     FirmaModule,

@@ -16,13 +16,13 @@ import {
   normalizarCi,
   patronDeCi,
   patronSinTildes,
-  sinTildes,
 } from './domain/personas';
+import { sinTildes } from '../../common/utils/sin-tildes.util';
 import {
   areasQueReune,
   paraElegir,
-  type AreaDeCharlas,
-} from './domain/areas-juntas';
+  type AreaJunta,
+} from '../area/domain/areas-juntas';
 import type { MiembroDelGrupo } from './schemas/difusion.schema';
 
 export interface PersonaDeLaLista {
@@ -94,7 +94,7 @@ export class CharlasPersonasService {
   }
 
   /** Las áreas para elegir. Las que dan sus charlas juntas salen como una. */
-  async areasDeCharlas(): Promise<AreaDeCharlas[]> {
+  async areasDeCharlas(): Promise<AreaJunta[]> {
     const areas = await this.areas
       .find({})
       .select('nombre')

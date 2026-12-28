@@ -20,7 +20,7 @@ import {
   ultimoDiaDelMes,
   type Mes,
 } from './domain/fecha-bolivia';
-import { nombresGuardados } from './domain/areas-juntas';
+import { nombresGuardados } from '../area/domain/areas-juntas';
 import { EMPRESA_TITULAR } from './domain/personas';
 import { DIAS_ENTRE_DIFUSIONES, DIFUSIONES_POR_CHARLA } from './domain/tipos';
 

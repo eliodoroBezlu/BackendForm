@@ -2,6 +2,8 @@
  * Quién firma una lista y si cuenta para el alcance. TypeScript puro.
  */
 
+import { sinTildes } from '../../../common/utils/sin-tildes.util';
+
 /** Nombre corto de la empresa en la lista de asistencia. */
 export const EMPRESA_TITULAR = 'MSC';
 
@@ -27,15 +29,6 @@ export const normalizarCi = (ci: string): string =>
  */
 export const patronDeCi = (ci: string): string =>
   normalizarCi(ci).split('').join('[^0-9A-Za-z]*');
-
-/** Sin tildes, en minúsculas y con espacios simples, para comparar nombres. */
-export const sinTildes = (texto: string): string =>
-  texto
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
 
 /** Expresión para buscar un texto sin que importen las tildes. */
 export function patronSinTildes(texto: string): string {
