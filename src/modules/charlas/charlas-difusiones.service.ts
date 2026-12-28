@@ -25,6 +25,8 @@ import {
   horaEnBolivia,
   mesDeDia,
 } from './domain/fecha-bolivia';
+import { sumaAlAlcance } from './domain/personas';
+import { areaJunta, nombresGuardados } from '../area/domain/areas-juntas';
 import type {
   CerrarDifusionDto,
   EmpezarDifusionDto,
@@ -52,6 +54,7 @@ export class CharlasDifusionesService {
     if (compararMeses(mes, mesDeDia(dia)) > 0)
       throw new BadRequestException('No se puede registrar en un mes futuro.');
 
+    const area = areaJunta(dto.area);
     const { charlaId, tema } = await this.tema(dto);
     const organizador = dto.organizadorPersona
       ? await this.personas.porClave(dto.organizadorPersona)
@@ -61,7 +64,7 @@ export class CharlasDifusionesService {
       charlaId,
       tema,
       notas: dto.notas?.trim() || undefined,
-      area: dto.area,
+      area,
       ...mes,
       dia,
       inicio: ahora,
@@ -70,16 +73,29 @@ export class CharlasDifusionesService {
       organizadorPersona: organizador?.persona,
       creadoPor: usuario,
     };
-    if (dto.tipo !== 'pgr') return this.difusiones.create(base);
+    if (dto.tipo !== 'pgr') {
+      // Se guarda cuántos eran ese día: el total no cambia si el área cambia.
+      const { nombre, miembros } = await this.personas.grupo(area);
+      return this.difusiones.create({
+        ...base,
+        grupoNombre: nombre,
+        grupo: miembros,
+      });
+    }
 
-    const meta = await this.catalogo.meta(dto.area, dto.anio, dto.mes);
+    const meta = await this.catalogo.meta(area, dto.anio, dto.mes);
     const elegida = meta?.pgr.find((c) => c.charlaId === charlaId);
     if (!elegida)
       throw new BadRequestException(
         'Esa charla no está configurada para el área en ese mes.',
       );
 
-    const deLaCharla = { tipo: 'pgr', charlaId, area: dto.area, ...mes };
+    const deLaCharla = {
+      tipo: 'pgr',
+      charlaId,
+      area: { $in: nombresGuardados(area) },
+      ...mes,
+    };
     const abierta = await this.difusiones
       .findOne({ ...deLaCharla, estado: 'abierta' })
       .exec();
@@ -89,7 +105,7 @@ export class CharlasDifusionesService {
 
     const [cerradas, grupo] = await Promise.all([
       this.difusiones.countDocuments({ ...deLaCharla, estado: 'cerrada' }),
-      this.personas.grupo(dto.area, elegida.grupoId),
+      this.personas.grupo(area, elegida.grupoId),
     ]);
     return this.difusiones.create({
       ...base,
@@ -107,6 +123,34 @@ export class CharlasDifusionesService {
       .lean<Asistencia[]>()
       .exec();
     return { difusion, asistencias };
+  }
+
+  /**
+   * La lista tal como se firma en la tablet: además de las firmas, quiénes
+   * deben firmar (el grupo de la charla o, sin grupo, el personal del área) y el
+   * código para abrir su material.
+   */
+  async paraFirmar(id: string) {
+    const { difusion, asistencias } = await this.detalle(id);
+    const [personal, charla] = await Promise.all([
+      difusion.estado !== 'abierta'
+        ? []
+        : difusion.grupo.length
+          ? this.personas.delPadronPorId(
+              difusion.grupo.map((m) => m.trabajadorId),
+            )
+          : this.personas.personal(difusion.area),
+      // Aunque ya no esté en el catálogo, la lista se tiene que poder ver.
+      difusion.charlaId
+        ? this.catalogo.obtener(difusion.charlaId).catch(() => null)
+        : null,
+    ]);
+    return {
+      difusion,
+      asistencias,
+      personal,
+      codigoMaterial: charla?.material ? charla.codigo : undefined,
+    };
   }
 
   async firmar(id: string, dto: FirmarDto, contexto: ContextoFirma) {
@@ -141,14 +185,11 @@ export class CharlasDifusionesService {
     persona: PersonaDeLaLista,
     firma: Firma,
   ) {
-    const cuenta = difusion.grupo.some(
-      (m) => `t:${m.trabajadorId}` === persona.persona,
-    );
     try {
       const asistencia = await this.asistencias.create({
         difusionId: difusion._id,
         ...persona,
-        cuenta,
+        cuenta: sumaAlAlcance(persona, difusion.grupo),
         firma,
       });
       await this.firmas.registrarAsiento(firma, {

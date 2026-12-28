@@ -2,8 +2,22 @@
  * Quién firma una lista y si cuenta para el alcance. TypeScript puro.
  */
 
+import { sinTildes } from '../../../common/utils/sin-tildes.util';
+
 /** Nombre corto de la empresa en la lista de asistencia. */
 export const EMPRESA_TITULAR = 'MSC';
+
+/**
+ * Si una firma suma al alcance. El total es fijo (el personal del área), pero lo
+ * cubre cualquiera de MSC que firme, aunque sea de otra área. Los de otras
+ * empresas no suman.
+ */
+export const sumaAlAlcance = (
+  persona: { persona: string; empresa?: string },
+  grupo: readonly { trabajadorId: string }[],
+): boolean =>
+  persona.empresa?.trim().toUpperCase() === EMPRESA_TITULAR ||
+  grupo.some((m) => `t:${m.trabajadorId}` === persona.persona);
 
 /** El CI sin espacios ni puntos y en mayúsculas: `6.543.210 lp` → `6543210LP`. */
 export const normalizarCi = (ci: string): string =>
@@ -15,15 +29,6 @@ export const normalizarCi = (ci: string): string =>
  */
 export const patronDeCi = (ci: string): string =>
   normalizarCi(ci).split('').join('[^0-9A-Za-z]*');
-
-/** Sin tildes, en minúsculas y con espacios simples, para comparar nombres. */
-export const sinTildes = (texto: string): string =>
-  texto
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
 
 /** Expresión para buscar un texto sin que importen las tildes. */
 export function patronSinTildes(texto: string): string {

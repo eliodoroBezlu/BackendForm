@@ -4,6 +4,7 @@ import {
   normalizarCi,
   patronDeCi,
   patronSinTildes,
+  sumaAlAlcance,
 } from './personas';
 import {
   diaEnBolivia,
@@ -29,6 +30,15 @@ describe('personas', () => {
       esMinera: false,
     });
     expect(empresaDelPadron('Chancado').esMinera).toBe(true);
+  });
+
+  it('suma cualquiera de MSC aunque no sea del grupo, y no los de otra empresa', () => {
+    const grupo = [{ trabajadorId: '1' }];
+    expect(sumaAlAlcance({ persona: 't:1', empresa: 'MSC' }, grupo)).toBe(true);
+    expect(sumaAlAlcance({ persona: 't:9', empresa: 'MSC' }, grupo)).toBe(true);
+    expect(sumaAlAlcance({ persona: 'c:9', empresa: 'TESA' }, grupo)).toBe(
+      false,
+    );
   });
 
   it('busca sin que importen las tildes ni los símbolos', () => {

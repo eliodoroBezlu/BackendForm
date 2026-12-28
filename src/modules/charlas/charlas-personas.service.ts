@@ -16,8 +16,13 @@ import {
   normalizarCi,
   patronDeCi,
   patronSinTildes,
-  sinTildes,
 } from './domain/personas';
+import { sinTildes } from '../../common/utils/sin-tildes.util';
+import {
+  areasQueReune,
+  paraElegir,
+  type AreaJunta,
+} from '../area/domain/areas-juntas';
 import type { MiembroDelGrupo } from './schemas/difusion.schema';
 
 export interface PersonaDeLaLista {
@@ -86,6 +91,32 @@ export class CharlasPersonasService {
       ...padron.map((t) => this.delPadron(t)),
       ...contratistas.map((c) => this.contratista(c)),
     ].slice(0, MAXIMO_RESULTADOS);
+  }
+
+  /** Las áreas para elegir. Las que dan sus charlas juntas salen como una. */
+  async areasDeCharlas(): Promise<AreaJunta[]> {
+    const areas = await this.areas
+      .find({})
+      .select('nombre')
+      .lean<Pick<Area, 'nombre'>[]>()
+      .exec();
+    return paraElegir(areas.map((a) => a.nombre));
+  }
+
+  /** El personal de un área, por orden alfabético. */
+  async personal(area: string): Promise<PersonaDeLaLista[]> {
+    return (await this.fichasDelArea(area)).map((t) => this.delPadron(t));
+  }
+
+  /** Las fichas de estas personas del padrón, por orden alfabético. */
+  async delPadronPorId(ids: readonly string[]): Promise<PersonaDeLaLista[]> {
+    const fichas = await this.trabajadores
+      .find({ _id: { $in: ids } })
+      .select(CAMPOS_PADRON)
+      .sort({ nomina: 1 })
+      .lean<FichaPadron[]>()
+      .exec();
+    return fichas.map((t) => this.delPadron(t));
   }
 
   async porClave(persona: string): Promise<PersonaDeLaLista> {
@@ -175,41 +206,46 @@ export class CharlasPersonasService {
           .map((m) => ({ trabajadorId: m.id, nombre: m.nombre })),
       };
     }
-    const nombres = await this.nombresDelArea(area);
-    const todos = await this.trabajadores
-      .find({})
-      .select('nomina area')
-      .lean<FichaPadron[]>()
-      .exec();
     return {
       nombre: 'Todo el personal',
-      miembros: todos
-        .filter(
-          (t) =>
-            nombres.has(sinTildes(t.area ?? '')) &&
-            empresaDelPadron(t.area).esMinera,
-        )
+      miembros: (await this.fichasDelArea(area))
+        .filter((t) => empresaDelPadron(t.area).esMinera)
         .map((t) => ({ trabajadorId: String(t._id), nombre: t.nomina })),
     };
   }
 
+  private async fichasDelArea(area: string): Promise<FichaPadron[]> {
+    const [nombres, todos] = await Promise.all([
+      this.nombresDelArea(area),
+      this.trabajadores
+        .find({})
+        .select(CAMPOS_PADRON)
+        .sort({ nomina: 1 })
+        .lean<FichaPadron[]>()
+        .exec(),
+    ]);
+    return todos.filter((t) => nombres.has(sinTildes(t.area ?? '')));
+  }
+
   /**
    * El área puede llamarse distinto en el padrón del IAM («Taller General») y en
-   * forms («Taller Soldadura»): valen los dos nombres.
+   * forms («Taller Soldadura»): valen los dos nombres. Y si da sus charlas
+   * junto con otra, los de las dos.
    */
   private async nombresDelArea(area: string): Promise<Set<string>> {
-    const buscada = sinTildes(area);
+    const buscadas = areasQueReune(area).map(sinTildes);
     const areas = await this.areas
       .find({})
       .select('nombre nombreIam')
       .lean<Pick<Area, 'nombre' | 'nombreIam'>[]>()
       .exec();
-    const nombres = new Set([buscada]);
+    const nombres = new Set(buscadas);
     for (const a of areas) {
       const suyos = [a.nombre, a.nombreIam ?? '']
         .filter(Boolean)
         .map(sinTildes);
-      if (suyos.includes(buscada)) suyos.forEach((n) => nombres.add(n));
+      if (buscadas.some((b) => suyos.includes(b)))
+        suyos.forEach((n) => nombres.add(n));
     }
     return nombres;
   }

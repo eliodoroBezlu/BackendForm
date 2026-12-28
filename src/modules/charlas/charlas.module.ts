@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { MongooseModule } from '@nestjs/mongoose';
+import { PdfHerraEquipoModule } from '../inspection-herra-equipos/pdf/excel-to-pdf.module';
 import { PgrModule } from '../pgr/pgr.module';
 import { Pgr, PgrSchema } from '../pgr/schemas/pgr.schema';
 import { Area, AreaSchema } from '../area/schemas/area.schema';
@@ -23,6 +24,7 @@ import { CharlasVistasService } from './charlas-vistas.service';
 /** Charlas (PGR, HSDMS, medio ambiente y libres) y sus listas 1.01.P02.F03. */
 @Module({
   imports: [
+    PdfHerraEquipoModule,
     PgrModule,
     MongooseModule.forFeature([
       { name: Charla.name, schema: CharlaSchema },
