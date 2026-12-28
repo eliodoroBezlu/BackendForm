@@ -14,6 +14,21 @@ export class CharlaElegida {
 
 export const CharlaElegidaSchema = SchemaFactory.createForClass(CharlaElegida);
 
+/** Una HSDMS o un tema ambiental fijado para el mes. */
+@Schema({ _id: false })
+export class CharlaProgramada {
+  /** La hoja de seguridad; en medio ambiente no hay. */
+  @Prop()
+  charlaId?: string;
+
+  /** El título se copia: si la hoja se retira, el mes se sigue entendiendo. */
+  @Prop({ required: true, trim: true })
+  tema: string;
+}
+
+export const CharlaProgramadaSchema =
+  SchemaFactory.createForClass(CharlaProgramada);
+
 /** Lo que un área debe dar en un mes. */
 @Schema({ collection: 'charlas_metas', timestamps: true })
 export class MetaCharlas extends Document {
@@ -30,11 +45,18 @@ export class MetaCharlas extends Document {
   @Prop({ type: [CharlaElegidaSchema], default: [] })
   pgr: CharlaElegida[];
 
+  /** Cuántas en total: las programadas y las que elige el facilitador. */
   @Prop({ required: true, default: 0, min: 0 })
   hsdms: number;
 
   @Prop({ required: true, default: 0, min: 0 })
   ambiente: number;
+
+  @Prop({ type: [CharlaProgramadaSchema], default: [] })
+  hsdmsProgramadas: CharlaProgramada[];
+
+  @Prop({ type: [CharlaProgramadaSchema], default: [] })
+  ambienteProgramadas: CharlaProgramada[];
 
   @Prop()
   actualizadoPor?: string;

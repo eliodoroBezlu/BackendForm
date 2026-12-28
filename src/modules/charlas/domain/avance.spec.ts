@@ -1,5 +1,6 @@
 import {
   avanceDelMes,
+  claveDeCharla,
   estadoCharlaPgr,
   resumenHastaHoy,
   type ListaCerrada,
@@ -96,6 +97,66 @@ describe('avanceDelMes', () => {
     );
     expect(r.hsdms).toEqual(['dada', 'dada']);
     expect(r.situacion).toBe('completo');
+  });
+
+  describe('con charlas programadas', () => {
+    const conProgramadas = (hsdms: number, ...listas: ListaCerrada[]) =>
+      avanceDelMes(
+        enero,
+        meta({
+          pgr: [],
+          ambiente: 0,
+          hsdms,
+          programadas: { hsdms: ['cal', 'cianuro'], ambiente: [] },
+        }),
+        listas,
+        julio,
+      ).hsdms;
+
+    it('repetir una no cumple la otra que estaba programada', () => {
+      expect(
+        conProgramadas(
+          2,
+          lista('hsdms', '2027-01-05', 'cal'),
+          lista('hsdms', '2027-01-12', 'cal'),
+        ),
+      ).toEqual(['dada', 'falta', 'dada']);
+    });
+
+    it('la repetida o cualquier otra vale para las que son a elección', () => {
+      expect(
+        conProgramadas(
+          3,
+          lista('hsdms', '2027-01-20', 'cianuro'),
+          lista('hsdms', '2027-01-05', 'cal'),
+          lista('hsdms', '2027-02-12', 'cal'),
+        ),
+      ).toEqual(['dada', 'dada', 'atrasada']);
+    });
+
+    it('en medio ambiente se reconoce por el tema, escrito como sea', () => {
+      const r = avanceDelMes(
+        enero,
+        meta({
+          pgr: [],
+          hsdms: 0,
+          ambiente: 1,
+          programadas: {
+            hsdms: [],
+            ambiente: [claveDeCharla({ tema: 'Segregación de residuos' })],
+          },
+        }),
+        [
+          {
+            ...lista('ambiente', '2027-01-05'),
+            tema: ' segregacion de  Residuos',
+          },
+        ],
+        julio,
+      );
+      expect(r.ambiente).toEqual(['dada']);
+      expect(r.situacion).toBe('completo');
+    });
   });
 
   it('sin meta configurada no hay nada incompleto', () => {
