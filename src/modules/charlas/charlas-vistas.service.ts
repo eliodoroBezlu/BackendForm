@@ -20,6 +20,7 @@ import {
   ultimoDiaDelMes,
   type Mes,
 } from './domain/fecha-bolivia';
+import { nombresGuardados } from './domain/areas-juntas';
 import { DIAS_ENTRE_DIFUSIONES, DIFUSIONES_POR_CHARLA } from './domain/tipos';
 
 const MESES = Array.from({ length: 12 }, (_, i) => i + 1);
@@ -53,7 +54,12 @@ export class CharlasVistasService {
     const [meta, listas] = await Promise.all([
       this.catalogo.meta(area, anio, mes),
       this.difusiones
-        .find({ area, anio, mes, estado: { $ne: 'anulada' } })
+        .find({
+          area: { $in: nombresGuardados(area) },
+          anio,
+          mes,
+          estado: { $ne: 'anulada' },
+        })
         .sort({ inicio: 1 })
         .lean<Difusion[]>()
         .exec(),
@@ -117,7 +123,11 @@ export class CharlasVistasService {
     const [metas, listas] = await Promise.all([
       this.catalogo.metasDelAnio(area, anio),
       this.difusiones
-        .find({ area, anio, estado: 'cerrada' })
+        .find({
+          area: { $in: nombresGuardados(area) },
+          anio,
+          estado: 'cerrada',
+        })
         .select('tipo charlaId anio mes dia')
         .lean<Difusion[]>()
         .exec(),
@@ -181,7 +191,13 @@ export class CharlasVistasService {
     metas: readonly MetaCharlas[],
   ) {
     const cerradas = await this.difusiones
-      .find({ area, anio, mes, tipo: 'pgr', estado: 'cerrada' })
+      .find({
+        area: { $in: nombresGuardados(area) },
+        anio,
+        mes,
+        tipo: 'pgr',
+        estado: 'cerrada',
+      })
       .sort({ inicio: 1 })
       .lean<Difusion[]>()
       .exec();

@@ -14,6 +14,7 @@ import { Charla, type MaterialCharla } from './schemas/charla.schema';
 import { MetaCharlas } from './schemas/meta-charlas.schema';
 import { problemaDelMaterial } from './domain/material';
 import { sinTildes } from './domain/personas';
+import { areaDeCharlas, nombresGuardados } from './domain/areas-juntas';
 import type { TipoConCatalogo } from './domain/tipos';
 import type {
   ActualizarCharlaDto,
@@ -132,12 +133,28 @@ export class CharlasCatalogoService {
 
   // ── Metas ─────────────────────────────────────────────────────────────────
 
-  metasDelAnio(area: string, anio: number) {
-    return this.metas.find({ area, anio }).lean<MetaCharlas[]>().exec();
+  /**
+   * Las metas de un área, una por mes. Si da sus charlas junto con otra y antes
+   * tenían metas separadas, vale la que se puso ya juntas o, sin esa, la última.
+   */
+  async metasDelAnio(area: string, anio: number): Promise<MetaCharlas[]> {
+    const nombre = areaDeCharlas(area);
+    const guardadas = await this.metas
+      .find({ area: { $in: nombresGuardados(area) }, anio })
+      .sort({ updatedAt: 1 })
+      .lean<MetaCharlas[]>()
+      .exec();
+    const porMes = new Map<number, MetaCharlas>();
+    for (const m of guardadas)
+      if (porMes.get(m.mes)?.area !== nombre) porMes.set(m.mes, m);
+    return [...porMes.values()].map(
+      (m) => ({ ...m, area: nombre }) as MetaCharlas,
+    );
   }
 
   async meta(area: string, anio: number, mes: number) {
-    return this.metas.findOne({ area, anio, mes }).lean<MetaCharlas>().exec();
+    const metas = await this.metasDelAnio(area, anio);
+    return metas.find((m) => m.mes === mes) ?? null;
   }
 
   async guardarMeta(dto: GuardarMetaDto, usuario: string) {
@@ -159,7 +176,7 @@ export class CharlasCatalogoService {
     await this.metas.bulkWrite(
       meses.map((mes) => ({
         updateOne: {
-          filter: { area: dto.area, anio: dto.anio, mes },
+          filter: { area: areaDeCharlas(dto.area), anio: dto.anio, mes },
           update: {
             $set: {
               pgr: dto.pgr,

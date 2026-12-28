@@ -119,6 +119,16 @@ export class CharlasController {
     return this.personas.buscar(String(q ?? ''));
   }
 
+  @Get('personal')
+  personal(@Query('area') area: string) {
+    return this.personas.personal(String(area ?? ''));
+  }
+
+  @Get('areas')
+  areas() {
+    return this.personas.areasDeCharlas();
+  }
+
   @Get('personas/:persona/ultima-firma')
   async ultimaFirma(@Param('persona') persona: string) {
     return { firma: await this.personas.ultimaFirma(persona) };
@@ -198,7 +208,7 @@ export class CharlasController {
 
   @Get('listas/:id')
   detalle(@Param('id') id: string) {
-    return this.difusiones.detalle(id);
+    return this.difusiones.paraFirmar(id);
   }
 
   @Get('listas/:id/excel')
