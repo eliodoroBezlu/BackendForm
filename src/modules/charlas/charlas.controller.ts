@@ -212,21 +212,13 @@ export class CharlasController {
   }
 
   @Get('listas/:id/excel')
-  async listaExcel(
-    @Param('id') id: string,
-    @Query('origen') origen: string | undefined,
-    @Res() res: Response,
-  ) {
-    enviar(res, await this.documentos.listaExcel(id, origen));
+  async listaExcel(@Param('id') id: string, @Res() res: Response) {
+    enviar(res, await this.documentos.listaExcel(id));
   }
 
   @Get('listas/:id/pdf')
-  async listaPdf(
-    @Param('id') id: string,
-    @Query('origen') origen: string | undefined,
-    @Res() res: Response,
-  ) {
-    enviar(res, await this.documentos.listaPdf(id, origen));
+  async listaPdf(@Param('id') id: string, @Res() res: Response) {
+    enviar(res, await this.documentos.listaPdf(id));
   }
 
   @Post('listas/:id/firmas')

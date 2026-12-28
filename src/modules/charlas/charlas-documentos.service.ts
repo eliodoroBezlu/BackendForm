@@ -1,12 +1,7 @@
 import { join } from 'path';
 import { ConflictException, Injectable } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
-import * as PDFDocument from 'pdfkit';
-import * as QRCode from 'qrcode';
-import {
-  CharlasCatalogoService,
-  direccionDelMaterial,
-} from './charlas-catalogo.service';
+import { ExcelToPdfService } from '../inspection-herra-equipos/pdf/excel-to-pdf.service';
 import { CharlasDifusionesService } from './charlas-difusiones.service';
 import { CharlasVistasService } from './charlas-vistas.service';
 import type { Difusion } from './schemas/difusion.schema';
@@ -25,6 +20,8 @@ const PLANTILLA = join(
 /** Filas de participantes de una hoja del formato (de la 10 a la 39). */
 const FILAS_POR_HOJA = 30;
 const PRIMERA_FILA = 10;
+/** Letras que entran en una línea de las columnas angostas. */
+const LARGO_DE_LINEA: Record<string, number> = { D: 18, F: 34, G: 38 };
 /** Hasta dónde llega el formato: la columna I y el final de observaciones. */
 const ULTIMA_FILA = 45;
 const ULTIMA_COLUMNA = 9;
@@ -61,7 +58,6 @@ export interface Documento {
 interface Lista {
   difusion: Difusion;
   asistencias: Asistencia[];
-  qr: Buffer | null;
 }
 
 const XLSX =
@@ -72,12 +68,12 @@ const XLSX =
 export class CharlasDocumentosService {
   constructor(
     private readonly difusiones: CharlasDifusionesService,
-    private readonly catalogo: CharlasCatalogoService,
     private readonly vistas: CharlasVistasService,
+    private readonly convertidor: ExcelToPdfService,
   ) {}
 
-  async listaExcel(id: string, origen?: string): Promise<Documento> {
-    const lista = await this.lista(id, origen);
+  async listaExcel(id: string): Promise<Documento> {
+    const lista = await this.lista(id);
     const libro = new ExcelJS.Workbook();
     await libro.xlsx.readFile(PLANTILLA);
     const primera = libro.worksheets[0];
@@ -111,12 +107,18 @@ export class CharlasDocumentosService {
     };
   }
 
-  async listaPdf(id: string, origen?: string): Promise<Documento> {
-    const lista = await this.lista(id, origen);
+  /** El PDF sale del mismo Excel, así los dos documentos no pueden diferir. */
+  async listaPdf(id: string): Promise<Documento> {
+    const { nombre, contenido } = await this.listaExcel(id);
+    const partes: Buffer[] = [];
+    const pdf = await this.convertidor.convertExcelToPdf(contenido, {
+      quality: 'high',
+    });
+    for await (const parte of pdf) partes.push(Buffer.from(parte));
     return {
-      nombre: `${nombreDeArchivo(lista.difusion)}.pdf`,
+      nombre: nombre.replace(/xlsx$/, 'pdf'),
       tipo: 'application/pdf',
-      contenido: await dibujarPdf(lista, await logoDeLaPlantilla()),
+      contenido: Buffer.concat(partes),
     };
   }
 
@@ -223,30 +225,17 @@ export class CharlasDocumentosService {
 
   // ── Interno ───────────────────────────────────────────────────────────────
 
-  private async lista(id: string, origen?: string): Promise<Lista> {
+  private async lista(id: string): Promise<Lista> {
     const { difusion, asistencias } = await this.difusiones.detalle(id);
     if (difusion.estado !== 'cerrada')
       throw new ConflictException('Primero cierre la lista.');
-    return { difusion, asistencias, qr: await this.qr(difusion, origen) };
-  }
-
-  /** El QR que abre el material; sin material no hay nada que abrir. */
-  private async qr(difusion: Difusion, origen?: string) {
-    if (!difusion.charlaId || !origen) return null;
-    const charla = await this.catalogo
-      .obtener(difusion.charlaId)
-      .catch(() => null);
-    if (!charla?.material) return null;
-    return QRCode.toBuffer(direccionDelMaterial(origen, charla.codigo), {
-      width: 240,
-      margin: 0,
-    });
+    return { difusion, asistencias };
   }
 
   private llenarHoja(
     libro: ExcelJS.Workbook,
     hoja: ExcelJS.Worksheet,
-    { difusion: d, qr }: Lista,
+    { difusion: d }: Lista,
     filas: Asistencia[],
     pagina: number,
     paginas: number,
@@ -261,27 +250,15 @@ export class CharlasDocumentosService {
     hoja.getCell('B7').value = `NOMBRE:  ${d.organizador}`;
     hoja.getCell('G7').value = `EMPRESA:  ${EMPRESA_TITULAR}`;
 
-    const imagen = (datos: string | Buffer, celda: ExcelJS.ImagePosition) =>
+    const imagen = (base64: string, celda: ExcelJS.ImagePosition) =>
       hoja.addImage(
-        libro.addImage(
-          typeof datos === 'string'
-            ? { base64: datos, extension: extensionDe(datos) }
-            : {
-                buffer: datos as unknown as ExcelJS.Buffer,
-                extension: 'png',
-              },
-        ),
+        libro.addImage({ base64, extension: extensionDe(base64) }),
         celda,
       );
     if (d.firmaOrganizador)
       imagen(d.firmaOrganizador.imagen, {
         tl: { col: 5.02, row: 6.08 },
         ext: { width: 120, height: 36 },
-      });
-    if (qr)
-      imagen(qr, {
-        tl: { col: 8.35, row: 2.06 },
-        ext: { width: 56, height: 56 },
       });
 
     filas.forEach((a, i) => {
@@ -297,14 +274,10 @@ export class CharlasDocumentosService {
       for (const [columna, valor] of valores) {
         const celda = hoja.getCell(`${columna}${n}`);
         celda.value = valor;
-        // Los nombres y cargos largos se achican para no salirse de la celda.
-        celda.alignment = {
-          ...celda.alignment,
-          horizontal: 'left',
-          vertical: 'middle',
-          wrapText: false,
-          shrinkToFit: true,
-        };
+        // Lo que no entra en una línea va en dos, con letra más chica: achicarlo
+        // hasta que quepa en una lo dejaba ilegible.
+        const dosLineas = valor.length > (LARGO_DE_LINEA[columna] ?? Infinity);
+        estiloDeFila(celda, dosLineas);
       }
       imagen(a.firma.imagen, {
         tl: { col: 8.12, row: n - 1 + 0.08 },
@@ -312,16 +285,18 @@ export class CharlasDocumentosService {
       });
     });
     // Las filas que sobran traían su número suelto.
-    for (let i = filas.length; i < FILAS_POR_HOJA; i++)
-      hoja.getCell(`B${PRIMERA_FILA + i}`).value =
-        pagina * FILAS_POR_HOJA + i + 1;
+    for (let i = filas.length; i < FILAS_POR_HOJA; i++) {
+      const celda = hoja.getCell(`B${PRIMERA_FILA + i}`);
+      celda.value = pagina * FILAS_POR_HOJA + i + 1;
+      estiloDeFila(celda, false);
+    }
+    // Con la numeración automática, cada hoja del libro empezaba otra vez en 1.
+    hoja.headerFooter = {
+      ...hoja.headerFooter,
+      oddFooter: `&C&"Calibri,Regular"&8Página ${pagina + 1} de ${paginas}`,
+    };
 
-    hoja.getCell('B41').value = [
-      observaciones(d),
-      paginas > 1 ? `Hoja ${pagina + 1} de ${paginas}.` : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
+    hoja.getCell('B41').value = observaciones(d);
     // El formato trae pares de celdas unidas aquí, y una unión no admite otra.
     hoja.unMergeCells('B41:I44');
     hoja.mergeCellsWithoutStyle('B41:I44');
@@ -341,6 +316,27 @@ function copiarEstilos(de: ExcelJS.Worksheet, a: ExcelJS.Worksheet) {
       a.getCell(fila, col).style = { ...de.getCell(fila, col).style };
 }
 
+/**
+ * El estilo se reemplaza entero: las celdas del formato comparten el mismo
+ * objeto, y cambiar una parte alcanzaba a las vecinas.
+ */
+function estiloDeFila(celda: ExcelJS.Cell, dosLineas: boolean) {
+  celda.style = {
+    ...celda.style,
+    font: {
+      ...celda.font,
+      bold: false,
+      size: dosLineas ? 8 : celda.font?.size,
+    },
+    alignment: {
+      horizontal: 'left',
+      vertical: 'middle',
+      wrapText: dosLineas,
+      shrinkToFit: !dosLineas,
+    },
+  };
+}
+
 function enPaginas(asistencias: Asistencia[]): Asistencia[][] {
   const paginas: Asistencia[][] = [];
   for (let i = 0; i < asistencias.length; i += FILAS_POR_HOJA)
@@ -348,12 +344,9 @@ function enPaginas(asistencias: Asistencia[]): Asistencia[][] {
   return paginas.length ? paginas : [[]];
 }
 
+/** Solo lo que escribió la persona: el sistema no agrega nada por su cuenta. */
 function observaciones(d: Difusion): string {
-  return [
-    d.vez ? `${d.vez}ª difusión de la charla.` : '',
-    d.observaciones ?? '',
-    d.notas ?? '',
-  ]
+  return [d.observaciones ?? '', d.notas ?? '']
     .map((t) => t.trim())
     .filter(Boolean)
     .map((t) => (/[.!?]$/.test(t) ? t : `${t}.`))
@@ -379,15 +372,6 @@ const relleno = (argb: string): ExcelJS.Fill => ({
   fgColor: { argb },
 });
 
-/** El logo de la empresa, tomado del formato oficial para no tener dos copias. */
-async function logoDeLaPlantilla(): Promise<Buffer | null> {
-  const libro = new ExcelJS.Workbook();
-  await libro.xlsx.readFile(PLANTILLA);
-  const imagen = libro.worksheets[0].getImages()[0];
-  const datos = imagen && libro.getImage(Number(imagen.imageId)).buffer;
-  return datos ? Buffer.from(datos as unknown as Uint8Array) : null;
-}
-
 function tabla(
   hoja: ExcelJS.Worksheet,
   titulo: string,
@@ -412,188 +396,3 @@ function tabla(
   );
   hoja.views = [{ state: 'frozen', ySplit: 3 }];
 }
-
-/** La misma lista en PDF, con la disposición del formato oficial. */
-function dibujarPdf(
-  { difusion: d, asistencias, qr }: Lista,
-  logo: Buffer | null,
-): Promise<Buffer> {
-  const doc = new PDFDocument({
-    size: 'LETTER',
-    margin: 32,
-    bufferPages: true,
-  });
-  const partes: Buffer[] = [];
-  const listo = new Promise<Buffer>((resolve, reject) => {
-    doc.on('data', (p: Buffer) => partes.push(p));
-    doc.on('end', () => resolve(Buffer.concat(partes)));
-    doc.on('error', reject);
-  });
-
-  const X = 32;
-  const ANCHO = doc.page.width - X * 2;
-  const COLUMNAS: [string, number][] = [
-    ['N°', 24],
-    ['NOMBRE', 132],
-    ['EMPRESA', 64],
-    ['C.I.', 56],
-    ['GERENCIA / DEPTO.', 110],
-    ['CARGO', 82],
-    ['FIRMA', ANCHO - 468],
-  ];
-  const caja = (x: number, y: number, w: number, h: number) =>
-    doc.rect(x, y, w, h).lineWidth(0.7).stroke('#0F1E29');
-  const texto = (
-    t: string,
-    x: number,
-    y: number,
-    w: number,
-    h: number,
-    { negrita = false, tam = 8, centro = false } = {},
-  ) => {
-    doc
-      .font(negrita ? 'Helvetica-Bold' : 'Helvetica')
-      .fontSize(tam)
-      .fillColor('#0F1E29');
-    const alto = Math.min(h - 4, doc.heightOfString(t, { width: w - 8 }));
-    doc.text(t, x + 4, y + Math.max(2, (h - alto) / 2), {
-      width: w - 8,
-      height: h - 3,
-      ellipsis: true,
-      align: centro ? 'center' : 'left',
-    });
-  };
-
-  const encabezado = (): number => {
-    let y = 32;
-    caja(X, y, 110, 44);
-    if (logo) doc.image(logo, X + 8, y + 6, { fit: [94, 32] });
-    else
-      texto(EMPRESA_TITULAR, X, y, 110, 44, {
-        negrita: true,
-        tam: 14,
-        centro: true,
-      });
-    caja(X + 110, y, ANCHO - 240, 44);
-    texto('LISTA DE ASISTENCIA PARA REUNIONES', X + 110, y, ANCHO - 240, 44, {
-      negrita: true,
-      tam: 12,
-      centro: true,
-    });
-    caja(X + ANCHO - 130, y, 130, 24);
-    texto('1.01.P02.F03  Revisión: 5', X + ANCHO - 130, y, 130, 24, {
-      negrita: true,
-      centro: true,
-    });
-    caja(X + ANCHO - 130, y + 24, 130, 20);
-    texto('INTERNA', X + ANCHO - 130, y + 24, 130, 20, {
-      negrita: true,
-      centro: true,
-    });
-    y += 44;
-
-    caja(X, y, ANCHO, 50);
-    const m = (t: TipoReunion) => (d.tipoReunion === t ? 'X' : '__');
-    texto(
-      `TIPO DE REUNIÓN:   Informativa: ${m('informativa')}     Coordinación: ${m('coordinacion')}     Análisis crítico: ${m('analisis-critico')}     Otro: ${m('otro')}`,
-      X,
-      y,
-      ANCHO - 60,
-      20,
-    );
-    texto(`TEMA DE LA REUNIÓN: ${d.tema}`, X, y + 20, ANCHO - 60, 28, {
-      negrita: true,
-      tam: 9,
-    });
-    if (qr) doc.image(qr, X + ANCHO - 48, y + 3, { width: 44 });
-    y += 50;
-
-    const tercio = ANCHO / 3;
-    [
-      `FECHA: ${diaLegible(d.dia)}`,
-      `LUGAR: ${d.lugar}`,
-      `HORARIO de: ${horaEnBolivia(d.inicio)}  a: ${d.fin ? horaEnBolivia(d.fin) : ''}`,
-    ].forEach((t, i) => {
-      caja(X + tercio * i, y, tercio, 20);
-      texto(t, X + tercio * i, y, tercio, 20);
-    });
-    y += 20;
-
-    [
-      `ORGANIZADOR: ${d.organizador}`,
-      'FIRMA:',
-      `EMPRESA: ${EMPRESA_TITULAR}`,
-    ].forEach((t, i) => {
-      caja(X + tercio * i, y, tercio, 30);
-      texto(t, X + tercio * i, y, tercio, 30);
-    });
-    if (d.firmaOrganizador)
-      doc.image(imagenDe(d.firmaOrganizador.imagen), X + tercio + 40, y + 2, {
-        fit: [tercio - 48, 26],
-      });
-    y += 30;
-
-    let x = X;
-    for (const [nombre, w] of COLUMNAS) {
-      doc.rect(x, y, w, 18).fill('#E6EDF2');
-      caja(x, y, w, 18);
-      texto(nombre, x, y, w, 18, { negrita: true, tam: 7, centro: true });
-      x += w;
-    }
-    return y + 18;
-  };
-
-  const ALTO_FILA = 22;
-  let y = encabezado();
-  asistencias.forEach((a, i) => {
-    if (y + ALTO_FILA > doc.page.height - 90) {
-      doc.addPage();
-      y = encabezado();
-    }
-    const valores = [
-      String(i + 1),
-      a.nombre,
-      a.empresa,
-      a.ci,
-      a.gerencia,
-      a.cargo,
-      '',
-    ];
-    let x = X;
-    COLUMNAS.forEach(([, w], c) => {
-      caja(x, y, w, ALTO_FILA);
-      if (valores[c])
-        texto(valores[c], x, y, w, ALTO_FILA, { tam: 7.5, centro: c === 0 });
-      else if (c === COLUMNAS.length - 1)
-        doc.image(imagenDe(a.firma.imagen), x + 4, y + 2, {
-          fit: [w - 8, ALTO_FILA - 4],
-          align: 'center',
-        });
-      x += w;
-    });
-    y += ALTO_FILA;
-  });
-  caja(X, y, ANCHO, 44);
-  texto(`OBSERVACIONES / COMENTARIOS: ${observaciones(d)}`, X, y, ANCHO, 44);
-
-  const { count } = doc.bufferedPageRange();
-  for (let p = 0; p < count; p++) {
-    doc.switchToPage(p);
-    // El pie cae debajo del margen: sin esto PDFKit abre una hoja nueva.
-    doc.page.margins.bottom = 0;
-    doc
-      .font('Helvetica')
-      .fontSize(7)
-      .fillColor('#3E6175')
-      .text(`Hoja ${p + 1} de ${count}`, X, doc.page.height - 24, {
-        width: ANCHO,
-        align: 'right',
-        lineBreak: false,
-      });
-  }
-  doc.end();
-  return listo;
-}
-
-const imagenDe = (dataUrl: string): Buffer =>
-  Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
