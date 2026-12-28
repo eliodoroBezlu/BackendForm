@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsIn,
@@ -147,6 +148,23 @@ export class GuardarMetaDto extends AreaYMesDto {
   @Min(0)
   @Max(31)
   ambiente: number;
+
+  /** Hojas fijadas para el mes. Sin el dato, no cambian. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(31)
+  @ArrayUnique({ message: 'Hay una hoja repetida.' })
+  @IsMongoId({ each: true })
+  hsdmsProgramadas?: string[];
+
+  /** Temas ambientales fijados para el mes. Sin el dato, no cambian. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(31)
+  @IsString({ each: true })
+  @IsNotEmpty({ each: true })
+  @MaxLength(300, { each: true })
+  ambienteProgramadas?: string[];
 
   /** Repite la meta en los meses que quedan del año, desde este. */
   @IsOptional()

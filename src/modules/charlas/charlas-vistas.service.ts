@@ -8,6 +8,7 @@ import { CharlasCatalogoService } from './charlas-catalogo.service';
 import { CharlasPersonasService } from './charlas-personas.service';
 import {
   avanceDelMes,
+  claveDeCharla,
   resumenHastaHoy,
   type AvanceMes,
   type ListaCerrada,
@@ -25,6 +26,9 @@ import { EMPRESA_TITULAR } from './domain/personas';
 import { DIAS_ENTRE_DIFUSIONES, DIFUSIONES_POR_CHARLA } from './domain/tipos';
 
 const MESES = Array.from({ length: 12 }, (_, i) => i + 1);
+
+/** Los tipos que se piden por cantidad y se pueden programar. */
+const POR_CANTIDAD = ['hsdms', 'ambiente'] as const;
 
 interface Alcance {
   /** Cuántos de MSC firmaron, sin pasar del total. */
@@ -79,6 +83,7 @@ export class CharlasVistasService {
         hoy,
       ),
       pgr: await this.charlasPgr(area, meta, cerradas),
+      programadas: programadasDe(meta, cerradas),
       otras: cerradas
         .filter((l) => l.tipo !== 'pgr')
         .reverse()
@@ -106,7 +111,7 @@ export class CharlasVistasService {
   async inicio(area: string) {
     const dia = diaEnBolivia();
     const hoy = mesDeDia(dia);
-    const [actual, { meses, metas }] = await Promise.all([
+    const [actual, { meses, metas, cerradas }] = await Promise.all([
       this.mes(area, hoy),
       this.avances(area, hoy.anio, hoy),
     ]);
@@ -116,7 +121,7 @@ export class CharlasVistasService {
       dia,
       ...actual,
       limite: sumarDias(ultimoDiaDelMes(hoy), -DIAS_ENTRE_DIFUSIONES),
-      pendientes: await this.pendientes(area, deAntes, metas),
+      pendientes: await this.pendientes(area, deAntes, metas, cerradas),
     };
   }
 
@@ -131,7 +136,7 @@ export class CharlasVistasService {
           anio,
           estado: 'cerrada',
         })
-        .select('tipo charlaId anio mes dia')
+        .select('tipo charlaId tema anio mes dia')
         .lean<Difusion[]>()
         .exec(),
     ]);
@@ -145,7 +150,7 @@ export class CharlasVistasService {
         hoy,
       );
     });
-    return { meses, metas };
+    return { meses, metas, cerradas: listas };
   }
 
   /** Lo que no se dio en meses que ya terminaron. */
@@ -153,14 +158,21 @@ export class CharlasVistasService {
     area: string,
     meses: readonly AvanceMes[],
     metas: readonly MetaCharlas[],
+    cerradas: readonly Difusion[],
   ) {
     const detalle = await Promise.all(
       meses.map(async (m) => {
         const vista = m.pgr.includes('falta')
           ? await this.pgrDelMes(area, m, metas)
           : [];
-        const cuantas = (estados: AvanceMes['hsdms']) =>
-          estados.filter((e) => e === 'falta').length;
+        const sinDar = programadasDe(
+          metas.find((x) => x.mes === m.mes) ?? null,
+          cerradas.filter((l) => l.mes === m.mes),
+        ).filter((p) => p.dias.length === 0);
+        /** Las que eran a elección: lo que falta sin contar las programadas. */
+        const aEleccion = (tipo: (typeof POR_CANTIDAD)[number]) =>
+          m[tipo].filter((e) => e === 'falta').length -
+          sinDar.filter((p) => p.tipo === tipo).length;
         return [
           ...vista
             .filter((c) => c.difusiones.length < DIFUSIONES_POR_CHARLA)
@@ -172,16 +184,22 @@ export class CharlasVistasService {
               tema: c.titulo,
               cantidad: DIFUSIONES_POR_CHARLA - c.difusiones.length,
             })),
-          ...(['hsdms', 'ambiente'] as const)
-            .filter((tipo) => cuantas(m[tipo]) > 0)
-            .map((tipo) => ({
-              anio: m.anio,
-              mes: m.mes,
-              tipo,
-              charlaId: undefined,
-              tema: undefined,
-              cantidad: cuantas(m[tipo]),
-            })),
+          ...sinDar.map(({ tipo, charlaId, tema }) => ({
+            anio: m.anio,
+            mes: m.mes,
+            tipo,
+            charlaId,
+            tema,
+            cantidad: 1,
+          })),
+          ...POR_CANTIDAD.filter((tipo) => aEleccion(tipo) > 0).map((tipo) => ({
+            anio: m.anio,
+            mes: m.mes,
+            tipo,
+            charlaId: undefined,
+            tema: undefined,
+            cantidad: aEleccion(tipo),
+          })),
         ];
       }),
     );
@@ -305,12 +323,36 @@ const aMeta = (m: MetaCharlas): MetaDelMes => ({
   pgr: m.pgr.map((c) => c.charlaId),
   hsdms: m.hsdms,
   ambiente: m.ambiente,
+  programadas: {
+    hsdms: (m.hsdmsProgramadas ?? []).map(claveDeCharla),
+    ambiente: (m.ambienteProgramadas ?? []).map(claveDeCharla),
+  },
 });
+
+/** Las HSDMS y los temas programados en un mes, con los días en que se dieron. */
+function programadasDe(meta: MetaCharlas | null, listas: readonly Difusion[]) {
+  const fijadas = {
+    hsdms: meta?.hsdmsProgramadas ?? [],
+    ambiente: meta?.ambienteProgramadas ?? [],
+  };
+  return POR_CANTIDAD.flatMap((tipo) =>
+    fijadas[tipo].map((p) => ({
+      tipo,
+      charlaId: p.charlaId,
+      tema: p.tema,
+      dias: listas
+        .filter((l) => l.tipo === tipo && claveDeCharla(l) === claveDeCharla(p))
+        .map((l) => l.dia)
+        .sort(),
+    })),
+  );
+}
 
 const aLista = (d: Difusion): ListaCerrada => ({
   anio: d.anio,
   mes: d.mes,
   tipo: d.tipo,
   charlaId: d.charlaId,
+  tema: d.tema,
   dia: d.dia,
 });

@@ -11,7 +11,10 @@ import * as QRCode from 'qrcode';
 import { marcarDadoDeBaja } from '../../common/baja-logica/baja-logica.plugin';
 import { Pgr } from '../pgr/schemas/pgr.schema';
 import { Charla, type MaterialCharla } from './schemas/charla.schema';
-import { MetaCharlas } from './schemas/meta-charlas.schema';
+import {
+  MetaCharlas,
+  type CharlaProgramada,
+} from './schemas/meta-charlas.schema';
 import { problemaDelMaterial } from './domain/material';
 import { sinTildes } from '../../common/utils/sin-tildes.util';
 import { areaJunta, nombresGuardados } from '../area/domain/areas-juntas';
@@ -168,6 +171,7 @@ export class CharlasCatalogoService {
     if (validas !== ids.length)
       throw new BadRequestException('Alguna charla ya no está disponible.');
 
+    const programadas = await this.programadas(dto);
     const ultimo = dto.restoDelAnio ? 12 : dto.mes;
     const meses = Array.from(
       { length: ultimo - dto.mes + 1 },
@@ -180,8 +184,16 @@ export class CharlasCatalogoService {
           update: {
             $set: {
               pgr: dto.pgr,
-              hsdms: dto.hsdms,
-              ambiente: dto.ambiente,
+              ...programadas,
+              // Nunca menos que las programadas.
+              hsdms: Math.max(
+                dto.hsdms,
+                programadas.hsdmsProgramadas?.length ?? 0,
+              ),
+              ambiente: Math.max(
+                dto.ambiente,
+                programadas.ambienteProgramadas?.length ?? 0,
+              ),
               actualizadoPor: usuario,
             },
           },
@@ -190,6 +202,40 @@ export class CharlasCatalogoService {
       })),
     );
     return { ok: true, meses: meses.length };
+  }
+
+  /** Las programadas que se mandaron, con el título de cada hoja. */
+  private async programadas(dto: GuardarMetaDto): Promise<{
+    hsdmsProgramadas?: CharlaProgramada[];
+    ambienteProgramadas?: CharlaProgramada[];
+  }> {
+    const { hsdmsProgramadas: ids, ambienteProgramadas: temas } = dto;
+    const claves = (temas ?? []).map(sinTildes);
+    if (new Set(claves).size !== claves.length)
+      throw new BadRequestException('Hay un tema ambiental repetido.');
+    // También las retiradas: un mes ya programado se tiene que poder guardar.
+    const hojas = ids?.length
+      ? await this.charlas
+          .find({ _id: { $in: ids }, tipo: 'hsdms' })
+          .setOptions({ incluirDadosDeBaja: true })
+          .select('titulo')
+          .lean<{ _id: unknown; titulo: string }[]>()
+          .exec()
+      : [];
+    const titulos = new Map(hojas.map((h) => [String(h._id), h.titulo]));
+    if (ids?.some((id) => !titulos.has(id)))
+      throw new BadRequestException('Alguna hoja ya no está disponible.');
+    return {
+      ...(ids && {
+        hsdmsProgramadas: ids.map((charlaId) => ({
+          charlaId,
+          tema: titulos.get(charlaId) as string,
+        })),
+      }),
+      ...(temas && {
+        ambienteProgramadas: temas.map((tema) => ({ tema: tema.trim() })),
+      }),
+    };
   }
 
   private material(dto: MaterialDto): MaterialCharla {
