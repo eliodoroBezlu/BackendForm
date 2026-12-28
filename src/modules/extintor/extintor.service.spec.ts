@@ -19,7 +19,7 @@ import { Extintor } from './schemas/extintor.schema';
  */
 const cadena = (resultado: unknown) => {
   const eslabon: Record<string, jest.Mock> = {};
-  ['find', 'select', 'sort', 'limit', 'lean'].forEach((m) => {
+  ['find', 'select', 'sort', 'limit', 'lean', 'setOptions'].forEach((m) => {
     eslabon[m] = jest.fn(() => eslabon);
   });
   eslabon.exec = jest.fn().mockResolvedValue(resultado);
@@ -95,6 +95,71 @@ describe('ExtintorService', () => {
       await expect(servicio.findByCodigo('')).rejects.toBeInstanceOf(
         BadRequestException,
       );
+    });
+  });
+
+  describe('extintores anotados en una inspección', () => {
+    // El plugin de baja lógica esconde los desactivados: hay que pedirlos. Sin
+    // esto, en Flotación (14/11/2026) no se reactivaron y nadie se enteró.
+    const conExistente = async (existente: unknown) => {
+      await construir([]);
+      const consulta = cadena(existente);
+      modelo.findOne = jest.fn(() => consulta);
+      modelo.updateOne = jest.fn().mockResolvedValue({});
+      return consulta;
+    };
+
+    it('reactiva el que estaba desactivado', async () => {
+      const consulta = await conExistente({
+        _id: ID_VALIDO,
+        activo: false,
+        Ubicacion: 'Bodega',
+      });
+
+      const r = await servicio.verificarYCrearExtintores(
+        [{ codigo: '410' }],
+        'T1',
+        'Flotacion',
+      );
+
+      expect(r).toEqual({ creados: 0, actualizados: 1, fallidos: [] });
+      expect(consulta.setOptions).toHaveBeenCalledWith({
+        incluirDadosDeBaja: true,
+      });
+      const [, cambio, opciones] = modelo.updateOne.mock.calls[0] as [
+        unknown,
+        { $set: Record<string, unknown> },
+        unknown,
+      ];
+      expect(cambio.$set).toMatchObject({
+        activo: true,
+        inspeccionado: true,
+        tag: 'T1',
+        // Sin ubicación escrita se conserva la que tenía.
+        Ubicacion: 'Bodega',
+      });
+      expect(opciones).toEqual({ incluirDadosDeBaja: true });
+    });
+
+    it('no toca el que ya está activo, aunque sea de otro tag', async () => {
+      await conExistente({ _id: ID_VALIDO, activo: true, tag: 'T2' });
+
+      await servicio.verificarYCrearExtintores([{ codigo: '1' }], 'T1', 'A');
+
+      expect(modelo.updateOne).not.toHaveBeenCalled();
+    });
+
+    it('si uno falla lo dice, y sigue con los demás', async () => {
+      await conExistente({ _id: ID_VALIDO, activo: false });
+      modelo.updateOne.mockRejectedValueOnce(new Error('sin conexión'));
+
+      const r = await servicio.verificarYCrearExtintores(
+        [{ codigo: 'A' }, { codigo: 'B' }],
+        'T1',
+        'A',
+      );
+
+      expect(r).toMatchObject({ actualizados: 1, fallidos: ['A'] });
     });
   });
 

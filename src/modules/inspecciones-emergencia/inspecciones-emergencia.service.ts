@@ -109,7 +109,8 @@ export class InspeccionesEmergenciaService {
     await this.extintorService.verificarYCrearExtintores(
       extintores.map((extintor) => ({
         codigo: extintor.codigo,
-        ubicacion: extintor.ubicacion || 'No especificada',
+        // Vacía no pisa la que ya tenía; uno nuevo queda «No especificada».
+        ubicacion: extintor.ubicacion,
       })),
       tag,
       area,
