@@ -25,6 +25,7 @@ import {
   horaEnBolivia,
   mesDeDia,
 } from './domain/fecha-bolivia';
+import { sumaAlAlcance } from './domain/personas';
 import { areaDeCharlas, nombresGuardados } from './domain/areas-juntas';
 import type {
   CerrarDifusionDto,
@@ -72,7 +73,15 @@ export class CharlasDifusionesService {
       organizadorPersona: organizador?.persona,
       creadoPor: usuario,
     };
-    if (dto.tipo !== 'pgr') return this.difusiones.create(base);
+    if (dto.tipo !== 'pgr') {
+      // Se guarda cuántos eran ese día: el total no cambia si el área cambia.
+      const { nombre, miembros } = await this.personas.grupo(area);
+      return this.difusiones.create({
+        ...base,
+        grupoNombre: nombre,
+        grupo: miembros,
+      });
+    }
 
     const meta = await this.catalogo.meta(area, dto.anio, dto.mes);
     const elegida = meta?.pgr.find((c) => c.charlaId === charlaId);
@@ -176,14 +185,11 @@ export class CharlasDifusionesService {
     persona: PersonaDeLaLista,
     firma: Firma,
   ) {
-    const cuenta = difusion.grupo.some(
-      (m) => `t:${m.trabajadorId}` === persona.persona,
-    );
     try {
       const asistencia = await this.asistencias.create({
         difusionId: difusion._id,
         ...persona,
-        cuenta,
+        cuenta: sumaAlAlcance(persona, difusion.grupo),
         firma,
       });
       await this.firmas.registrarAsiento(firma, {

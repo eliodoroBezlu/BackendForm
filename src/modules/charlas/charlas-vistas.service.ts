@@ -21,13 +21,16 @@ import {
   type Mes,
 } from './domain/fecha-bolivia';
 import { nombresGuardados } from './domain/areas-juntas';
+import { EMPRESA_TITULAR } from './domain/personas';
 import { DIAS_ENTRE_DIFUSIONES, DIFUSIONES_POR_CHARLA } from './domain/tipos';
 
 const MESES = Array.from({ length: 12 }, (_, i) => i + 1);
 
 interface Alcance {
+  /** Cuántos de MSC firmaron, sin pasar del total. */
   alcanzados: number;
-  sinContar: number;
+  /** Los de otras empresas, que no suman. */
+  otrasEmpresas: number;
 }
 
 /** Lo que se ve: el inicio de la tablet, un mes y la gestión completa. */
@@ -235,7 +238,7 @@ export class CharlasVistasService {
           titulo: catalogo.get(charlaId)?.titulo ?? ultima?.tema ?? 'Charla',
           grupo: grupo.nombre,
           total: grupo.total,
-          ...(await this.alcance(suyas)),
+          ...(await this.alcance(suyas, grupo.total)),
           difusiones: suyas.map((l) => ({ id: String(l._id), dia: l.dia })),
           segundaDesde:
             suyas.length === 1
@@ -247,8 +250,11 @@ export class CharlasVistasService {
   }
 
   /** Personas distintas: quien firmó las dos difusiones cuenta una vez. */
-  private async alcance(listas: readonly Difusion[]): Promise<Alcance> {
-    if (listas.length === 0) return { alcanzados: 0, sinContar: 0 };
+  private async alcance(
+    listas: readonly Difusion[],
+    total: number,
+  ): Promise<Alcance> {
+    if (listas.length === 0) return { alcanzados: 0, otrasEmpresas: 0 };
     const grupos = await this.asistencias.aggregate<{
       _id: boolean;
       personas: string[];
@@ -259,11 +265,21 @@ export class CharlasVistasService {
           vigente: true,
         },
       },
-      { $group: { _id: '$cuenta', personas: { $addToSet: '$persona' } } },
+      {
+        $group: {
+          // Por la empresa y no solo por `cuenta`: las firmas de antes de esta
+          // regla la tienen en falso aunque sean de MSC.
+          _id: { $or: ['$cuenta', { $eq: ['$empresa', EMPRESA_TITULAR] }] },
+          personas: { $addToSet: '$persona' },
+        },
+      },
     ]);
-    const cuantas = (cuenta: boolean) =>
-      grupos.find((g) => g._id === cuenta)?.personas.length ?? 0;
-    return { alcanzados: cuantas(true), sinContar: cuantas(false) };
+    const cuantas = (suma: boolean) =>
+      grupos.find((g) => g._id === suma)?.personas.length ?? 0;
+    return {
+      alcanzados: Math.min(cuantas(true), total),
+      otrasEmpresas: cuantas(false),
+    };
   }
 
   private async firmasPorLista(listas: readonly Difusion[]) {

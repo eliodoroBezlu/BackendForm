@@ -30,7 +30,7 @@ export class Asistencia extends Document {
   @Prop({ default: '' })
   cargo: string;
 
-  /** Si suma al alcance: personal de la minera del grupo de la charla. */
+  /** Si suma al alcance: cualquiera de MSC, aunque sea de otra área. */
   @Prop({ required: true, default: false })
   cuenta: boolean;
 
