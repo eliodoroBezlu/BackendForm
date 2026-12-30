@@ -7,7 +7,6 @@ import {
   limpiarTexto,
   MAXIMO_HISTORIAL,
   problemaDelTexto,
-  TEXTOS_EDITABLES,
 } from './domain/textos';
 
 @Injectable()
@@ -25,20 +24,17 @@ export class TextosEditablesService {
       .lean<Pick<TextoEditable, 'clave' | 'texto'>[]>()
       .exec();
     return Object.fromEntries(
-      guardados.flatMap(({ clave, texto }) =>
-        texto && TEXTOS_EDITABLES.has(clave) ? [[clave, texto]] : [],
-      ),
+      guardados.flatMap(({ clave, texto }) => (texto ? [[clave, texto]] : [])),
     );
   }
 
   /** Para la pantalla de configuración: cada uno con sus cambios anteriores. */
-  async conHistorial() {
-    const guardados = await this.textos
+  conHistorial() {
+    return this.textos
       .find({})
       .select('-_id clave texto historial')
       .lean<Pick<TextoEditable, 'clave' | 'texto' | 'historial'>[]>()
       .exec();
-    return guardados.filter((t) => TEXTOS_EDITABLES.has(t.clave));
   }
 
   /** Guarda todos o ninguno: si uno no vale, no se cambia nada. */

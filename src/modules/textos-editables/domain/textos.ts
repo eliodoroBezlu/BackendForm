@@ -2,50 +2,32 @@
  * Textos de la pantalla que administración puede cambiar sin publicar una
  * versión nueva. TypeScript puro.
  *
- * El texto original vive en el frontend (`features/textos/domain/models/textos.ts`,
- * con las mismas claves): aquí solo se guarda el que lo reemplaza. Lo que no está
- * en esta lista no se puede cambiar, y cada uno tiene su largo máximo para que no
- * se salga de su sitio.
+ * El texto original y la lista de cuáles se muestran viven en el frontend
+ * (`features/textos/domain/models/textos.ts`): una clave que no esté allí no
+ * aparece en ningún lado. Aquí se decide en qué **lugares** se puede cambiar
+ * texto y cuánto cabe en cada uno, y que sea solo texto.
  */
-const BURBUJAS = [
-  'inspeccion',
-  'herramientas',
-  'planes',
-  'pgr',
-  'qr',
-  'reportes',
-  'reportes-pdf',
-  'configuracion',
-  'mis-inspecciones',
-  'charlas',
-  'matriz-inspecciones',
-  'fuera-de-uso',
-  'linternas',
-  'spcc-prestamos',
-] as const;
-const CHARLAS = ['pgr', 'hsdms', 'ambiente', 'libre'] as const;
-
-const LARGOS = {
-  inicio: { titulo: 34, detalle: 45 },
-  charlas: { titulo: 24, detalle: 110 },
-} as const;
-
-/** Clave de cada texto que se puede cambiar y su largo máximo. */
-export const TEXTOS_EDITABLES: ReadonlyMap<string, number> = new Map(
-  (
-    [
-      ['inicio', BURBUJAS],
-      ['charlas', CHARLAS],
-    ] as const
-  ).flatMap(([lugar, ids]) =>
-    ids.flatMap((id) =>
-      (['titulo', 'detalle'] as const).map((parte): [string, number] => [
-        `${lugar}.${id}.${parte}`,
-        LARGOS[lugar][parte],
-      ]),
-    ),
-  ),
+const LARGOS = new Map<string, { titulo: number; detalle?: number }>(
+  Object.entries({
+    /** Burbujas del inicio. */
+    inicio: { titulo: 34, detalle: 45 },
+    /** Tarjetas de Charlas. */
+    charlas: { titulo: 24, detalle: 110 },
+    menu: { titulo: 60 },
+    /** Tarjetas de Configuración. */
+    configuracion: { titulo: 60, detalle: 150 },
+    /** Título y explicación de cada pantalla. */
+    pagina: { titulo: 60, detalle: 220 },
+  }),
 );
+
+const CLAVE = /^([a-z]+)\.[a-z0-9-]{1,60}\.(titulo|detalle)$/;
+
+/** Cuánto puede medir un texto; `null` si no es de los que se pueden cambiar. */
+export function largoMaximo(clave: string): number | null {
+  const [, lugar, parte] = CLAVE.exec(clave) ?? [];
+  return LARGOS.get(lugar)?.[parte as 'titulo' | 'detalle'] ?? null;
+}
 
 /** Cuántos cambios anteriores se recuerdan de cada texto. */
 export const MAXIMO_HISTORIAL = 20;
@@ -59,8 +41,8 @@ export const limpiarTexto = (texto: string): string =>
  * enlaces ni caracteres invisibles, que podrían disfrazar lo que dice.
  */
 export function problemaDelTexto(clave: string, texto: string): string | null {
-  const maximo = TEXTOS_EDITABLES.get(clave);
-  if (maximo === undefined) return 'Ese texto no se puede cambiar.';
+  const maximo = largoMaximo(clave);
+  if (maximo === null) return 'Ese texto no se puede cambiar.';
   if (texto.length > maximo)
     return `«${texto.slice(0, 30)}…» es muy largo: el máximo es ${maximo} letras.`;
   if (/[<>{}]/.test(texto)) return 'No use los signos < > { }.';

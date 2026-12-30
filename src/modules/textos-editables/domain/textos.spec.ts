@@ -1,13 +1,21 @@
-import { limpiarTexto, problemaDelTexto, TEXTOS_EDITABLES } from './textos';
+import { largoMaximo, limpiarTexto, problemaDelTexto } from './textos';
 
 const DETALLE = 'inicio.charlas.detalle';
 
 describe('textos editables', () => {
-  it('solo se cambian los de la lista', () => {
-    expect(TEXTOS_EDITABLES.size).toBe(36);
-    expect(problemaDelTexto(DETALLE, 'Difusiones')).toBeNull();
-    expect(problemaDelTexto('boton.guardar', 'Hola')).toContain('no se puede');
-    expect(problemaDelTexto('__proto__', 'Hola')).toContain('no se puede');
+  it('solo se cambian los de los lugares habilitados', () => {
+    expect(largoMaximo(DETALLE)).toBe(45);
+    expect(largoMaximo('menu.form-herra-equipos.titulo')).toBe(60);
+    expect(largoMaximo('pagina.areas.detalle')).toBe(220);
+    for (const ajena of [
+      'boton.guardar.titulo',
+      'menu.charlas.detalle',
+      'constructor.x.titulo',
+      '__proto__',
+      'inicio.charlas.titulo.$set',
+      'inicio..titulo',
+    ])
+      expect(problemaDelTexto(ajena, 'Hola')).toContain('no se puede');
   });
 
   it('no deja pasar uno que se saldría de su sitio', () => {
