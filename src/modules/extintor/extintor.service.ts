@@ -11,12 +11,13 @@ import { CreateExtintorDto } from './dto/create-extintor.dto';
 import { UpdateExtintorDto } from './dto/update-extintor.dto';
 import { InjectModel } from '@nestjs/mongoose';
 import { Extintor } from './schemas/extintor.schema';
-import { Model, Types } from 'mongoose';
+import { Model, MongooseUpdateQueryOptions, Types } from 'mongoose';
 import { Cron } from '@nestjs/schedule';
 import { escaparRegex } from '../../common/utils/escapar-regex.util';
 import {
   INCLUIR_DADOS_DE_BAJA,
   marcarDadoDeBaja,
+  marcarRestaurado,
 } from '../../common/baja-logica/baja-logica.plugin';
 
 interface FiltrosExtintor {
@@ -45,7 +46,9 @@ export class ExtintorService {
       // convertiria en 500 y perderia el 404 o el 400 original.
       if (error instanceof HttpException) throw error;
       if ((error as { code?: number }).code === 11000) {
-        throw new ConflictException('Ya existe un extintor con ese código');
+        throw new ConflictException(
+          'Ya existe un extintor con ese código. Si no aparece, está desactivado: actívelo en Configuración, Extintores.',
+        );
       }
       throw new InternalServerErrorException(
         `Error al crear extintor: ${(error as Error).message}`,
@@ -284,7 +287,15 @@ export class ExtintorService {
       }
 
       const extintor = await this.extintorModel
-        .findByIdAndUpdate(id, updateExtintorDto, { new: true })
+        .findByIdAndUpdate(
+          id,
+          updateExtintorDto.activo
+            ? { ...updateExtintorDto, ...marcarRestaurado() }
+            : updateExtintorDto,
+          { new: true },
+        )
+        // Activar uno desactivado: sin esto la consulta no lo encuentra.
+        .setOptions({ incluirDadosDeBaja: true })
         .exec();
 
       if (!extintor) {
@@ -354,11 +365,11 @@ export class ExtintorService {
     }
   }
 
-  async deshabilitarExtintor(codigoExtintor: string) {
+  async deshabilitarExtintor(codigoExtintor: string, usuario: string) {
     try {
       const resultado = await this.extintorModel.updateOne(
         { CodigoExtintor: codigoExtintor },
-        { $set: { activo: false } },
+        { $set: marcarDadoDeBaja(usuario) },
       );
 
       if (resultado.matchedCount === 0) {
@@ -406,17 +417,22 @@ export class ExtintorService {
     }
   }
 
+  /**
+   * Los extintores anotados en una inspección: crea los que no existen y
+   * reactiva los que estaban desactivados. Si alguien lo inspeccionó, está.
+   */
   async verificarYCrearExtintores(
     extintores: any[],
     tag: string,
     area: string,
   ) {
     if (!extintores || extintores.length === 0) {
-      return { creados: 0, actualizados: 0 };
+      return { creados: 0, actualizados: 0, fallidos: [] };
     }
 
     let creados = 0;
     let actualizados = 0;
+    const fallidos: string[] = [];
 
     for (const extintor of extintores) {
       try {
@@ -425,9 +441,15 @@ export class ExtintorService {
           continue;
         }
 
-        const existentes = await this.findByCodigo(extintor.codigo);
+        // También los desactivados: el plugin de baja lógica los esconde, y al
+        // no verlos se intentaba crear uno repetido (Flotación, 14/11/2026).
+        const existente = await this.extintorModel
+          .findOne({ CodigoExtintor: extintor.codigo })
+          .setOptions({ incluirDadosDeBaja: true })
+          .lean()
+          .exec();
 
-        if (!existentes || existentes.length === 0) {
+        if (!existente) {
           const nuevoExtintor = new this.extintorModel({
             CodigoExtintor: extintor.codigo,
             Ubicacion: extintor.ubicacion || 'No especificada',
@@ -441,19 +463,19 @@ export class ExtintorService {
           creados++;
           this.logger.log(`Extintor creado: ${extintor.codigo} en área ${tag}`);
         } else {
-          const extintorExistente = existentes[0];
-          if (!extintorExistente.activo) {
+          if (!existente.activo) {
             await this.extintorModel.updateOne(
-              { CodigoExtintor: extintor.codigo },
+              { _id: existente._id },
               {
                 $set: {
+                  ...marcarRestaurado(),
                   inspeccionado: true,
-                  activo: true,
                   tag: tag,
-                  Ubicacion: extintor.ubicacion || extintorExistente.Ubicacion,
+                  Ubicacion: extintor.ubicacion || existente.Ubicacion,
                   area: area,
                 },
               },
+              { incluirDadosDeBaja: true } as MongooseUpdateQueryOptions,
             );
             actualizados++;
             this.logger.log(`Extintor reactivado: ${extintor.codigo}`);
@@ -463,13 +485,14 @@ export class ExtintorService {
         // Una excepcion de Nest ya trae su codigo: re-envolverla la
         // convertiria en 500 y perderia el 404 o el 400 original.
         if (error instanceof HttpException) throw error;
+        fallidos.push(String(extintor?.codigo));
         this.logger.error(
           `Error al procesar extintor ${extintor?.codigo}: ${(error as Error).message}`,
         );
       }
     }
 
-    return { creados, actualizados };
+    return { creados, actualizados, fallidos };
   }
 
   @Cron('59 23 * * *', {

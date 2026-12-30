@@ -151,7 +151,9 @@ export class ExtintorController {
     }
   }
 
+  /** Editar, activar y desactivar: administración (Configuración, Extintores). */
   @Patch(':id')
+  @Roles(Role.ADMIN)
   async update(
     @Param('id') id: string,
     @Body() updateExtintorDto: UpdateExtintorDto,
@@ -196,10 +198,21 @@ export class ExtintorController {
     }
   }
 
+  /**
+   * Solo administración. Quien inspecciona quita el extintor de su inspección,
+   * no de la lista del área.
+   */
   @Put('desactivar/:codigo')
-  async desactivarExtintor(@Param('codigo') codigo: string) {
+  @Roles(Role.ADMIN)
+  async desactivarExtintor(
+    @Param('codigo') codigo: string,
+    @CurrentUser('username') usuario?: string,
+  ) {
     try {
-      const resultado = await this.extintorService.deshabilitarExtintor(codigo);
+      const resultado = await this.extintorService.deshabilitarExtintor(
+        codigo,
+        usuario ?? 'desconocido',
+      );
       return resultado;
     } catch (error) {
       // No re-envolver: una excepcion de Nest ya trae su codigo y

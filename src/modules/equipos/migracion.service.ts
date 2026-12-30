@@ -94,6 +94,26 @@ type ClasificacionLeida = Awaited<
 
 const ESCRITURAS_A_LA_VEZ = 25;
 
+/**
+ * De qué columnas sale cada campo. Una hoja **sin** la columna no opina sobre
+ * ese campo: el equipo conserva el que tiene.
+ */
+const COLUMNAS_DE = {
+  descripcion: ['descripción del equipo', 'descripcion del equipo'],
+  marca: ['marca'],
+  modelo: ['modelo'],
+  cantidad: ['cantidad'],
+  codigo_antiguo: ['cod. antiguo', 'codigo antiguo'],
+  num_serie: ['número de serie', 'numero de serie', 'nº de serie'],
+  codigo_parte: ['codigo de parte', 'código de parte'],
+  placa: ['placa'],
+  frecuencia_uso: ['frecuencia de uso'],
+  estado: ['estado'],
+  observaciones: ['observaciones'],
+  ubicacion_id: ['ubicación', 'ubicacion'],
+  clasificacion_id: ['clasificacion', 'clasificación'],
+};
+
 /** La identidad de un equipo: su código y su RFID (o ninguno). */
 const claveDeEquipo = (codigo: string, rfid?: string | null): string =>
   JSON.stringify([codigo, rfid ?? null]);
@@ -590,33 +610,18 @@ export class MigracionService {
       // La hoja de vehículos casi no trae descripción; el `Item` («Vehiculo»)
       // es lo que hace legible al equipo en el selector de inspección.
       descripcion:
-        this.valor(row, cabeceras, [
-          'descripción del equipo',
-          'descripcion del equipo',
-        ]) ?? `${item ?? sheet.name} ${codigo}`,
-      marca: this.valor(row, cabeceras, ['marca']),
-      modelo: this.valor(row, cabeceras, ['modelo']),
+        this.valor(row, cabeceras, COLUMNAS_DE.descripcion) ??
+        `${item ?? sheet.name} ${codigo}`,
+      marca: this.valor(row, cabeceras, COLUMNAS_DE.marca),
+      modelo: this.valor(row, cabeceras, COLUMNAS_DE.modelo),
       cantidad: Number.isNaN(cantidad) ? 1 : cantidad,
-      codigo_antiguo: this.valor(row, cabeceras, [
-        'cod. antiguo',
-        'codigo antiguo',
-      ]),
-      num_serie: this.valor(row, cabeceras, [
-        'número de serie',
-        'numero de serie',
-        'nº de serie',
-      ]),
-      codigo_parte: this.valor(row, cabeceras, [
-        'codigo de parte',
-        'código de parte',
-      ]),
-      // La hoja de vehículos todavía no trae esta columna: el número interno y
-      // la placa comparten «Cód. Nuevo Asig». En cuanto se agregue una columna
-      // «Placa» el importador la toma sin más cambios.
-      placa: this.valor(row, cabeceras, ['placa']),
-      frecuencia_uso: this.valor(row, cabeceras, ['frecuencia de uso']),
-      estado: this.valor(row, cabeceras, ['estado']),
-      observaciones: this.valor(row, cabeceras, ['observaciones']),
+      codigo_antiguo: this.valor(row, cabeceras, COLUMNAS_DE.codigo_antiguo),
+      num_serie: this.valor(row, cabeceras, COLUMNAS_DE.num_serie),
+      codigo_parte: this.valor(row, cabeceras, COLUMNAS_DE.codigo_parte),
+      placa: this.valor(row, cabeceras, COLUMNAS_DE.placa),
+      frecuencia_uso: this.valor(row, cabeceras, COLUMNAS_DE.frecuencia_uso),
+      estado: this.valor(row, cabeceras, COLUMNAS_DE.estado),
+      observaciones: this.valor(row, cabeceras, COLUMNAS_DE.observaciones),
       ...(traeResponsables && {
         responsables: responsables.length ? responsables : undefined,
       }),
@@ -641,6 +646,16 @@ export class MigracionService {
       existente = await this.equipoModel
         .findOne({ codigo, rfid: rfid ?? null })
         .exec();
+    }
+
+    if (existente) {
+      for (const [campo, columnas] of Object.entries(COLUMNAS_DE)) {
+        if (!columnas.some((c) => cabeceras.mapa[c] !== undefined))
+          delete datos[campo];
+      }
+      // El estado lo cambian también las inspecciones y la pantalla: una celda
+      // vacía no puede devolver a «Operativo» un equipo inoperativo.
+      if (!datos.estado) delete datos.estado;
     }
 
     // Las especificaciones se **fusionan**, no se reemplazan: el panel de
