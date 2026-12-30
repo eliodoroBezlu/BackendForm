@@ -132,6 +132,77 @@ describe('MigracionService', () => {
   const aBuffer = async (wb: ExcelJS.Workbook) =>
     Buffer.from(await wb.xlsx.writeBuffer());
 
+  describe('lo que el Excel no trae se conserva', () => {
+    const libro = async (cabeceras: string[], valores: string[]) => {
+      const wb = new ExcelJS.Workbook();
+      const ws = wb.addWorksheet('Vehiculos');
+      ws.addRow(['Item', 'Area', 'Cód. Nuevo Asig', ...cabeceras]);
+      ws.addRow(['Vehiculo', 'CONFIABILIDAD', 'L-140', ...valores]);
+      return aBuffer(wb);
+    };
+    const enLaBase = {
+      codigo: 'L-140',
+      placa: '2328BRN',
+      cantidad: 3,
+      estado: 'Inoperativo',
+      descripcion: 'Camioneta de confiabilidad',
+      ubicacion_id: 'u1',
+      clasificacion_id: 'c1',
+    };
+
+    it('una columna que falta no toca su campo', async () => {
+      yaExiste(enLaBase);
+      await service.ejecutarMigracionDesdeBuffer(
+        await libro(['Marca'], ['TOYOTA']),
+      );
+      const { $set, $unset } = cambio();
+      expect($set.marca).toBe('TOYOTA');
+      for (const campo of Object.keys(enLaBase).slice(1)) {
+        expect($set).not.toHaveProperty(campo);
+        expect($unset).not.toHaveProperty(campo);
+      }
+    });
+
+    it('la vista previa tampoco los anuncia', async () => {
+      yaExiste({ ...enLaBase, marca: 'NISSAN' });
+      const r = await service.ejecutarMigracionDesdeBuffer(
+        await libro(['Marca'], ['TOYOTA']),
+        { simular: true },
+      );
+      expect(r.cambios[0].campos).toContain('marca');
+      for (const campo of ['placa', 'estado', 'ubicación', 'clasificación'])
+        expect(r.cambios[0].campos).not.toContain(campo);
+    });
+
+    it('con la columna, una celda vacía borra la placa pero no el estado', async () => {
+      yaExiste(enLaBase);
+      await service.ejecutarMigracionDesdeBuffer(
+        await libro(['Placa', 'Estado', 'Marca'], ['', '', 'TOYOTA']),
+      );
+      const { $set, $unset } = cambio();
+      expect($unset).toHaveProperty('placa');
+      expect($unset).not.toHaveProperty('estado');
+      expect($set).not.toHaveProperty('estado');
+    });
+
+    it('un estado escrito sí se aplica', async () => {
+      yaExiste(enLaBase);
+      await service.ejecutarMigracionDesdeBuffer(
+        await libro(['Estado'], ['De Baja']),
+      );
+      expect(cambio().$set.estado).toBe('De Baja');
+    });
+
+    it('un equipo nuevo se crea con los valores de siempre', async () => {
+      await service.ejecutarMigracionDesdeBuffer(await libro([], []));
+      expect(creados[0]).toMatchObject({
+        cantidad: 1,
+        descripcion: 'Vehiculo L-140',
+        ubicacion_id: 'mock-ubicacion-id',
+      });
+    });
+  });
+
   describe('responsables', () => {
     const libro = async (responsable: string) => {
       const wb = new ExcelJS.Workbook();
